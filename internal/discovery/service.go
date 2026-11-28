@@ -112,13 +112,11 @@ func (s *Service) Run(ctx context.Context) error {
 	if s.senders.Load() != 0 || s.backlog.len() != 0 {
 		return errors.New("discovery walk refused: queue backlog or active senders must be empty before walk")
 	}
-	store := parallelwalkdir.NewWalkPathStore()
-	s.walk(ctx, store)
+	s.walk(ctx)
 	if err := s.waitDrained(ctx); err != nil {
 		slog.Error("discovery drain cancelled during shutdown", "err", err)
 		return err
 	}
-	store.Reset()
 
 	slog.Info("File processing completed",
 		"found", stats.TotalFound.Load(),

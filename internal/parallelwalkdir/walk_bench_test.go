@@ -83,7 +83,6 @@ func BenchmarkParallelWalkDiscoveryImages(b *testing.B) {
 		walker := NewWalker(
 			WithBasenameInclude(benchWalkImageIncludeRegexp),
 			WithSizeNotZero(),
-			WithWalkPathStore(NewWalkPathStore()),
 		)
 		results, errs := walker.ParallelWalk(root)
 
@@ -97,7 +96,7 @@ func BenchmarkParallelWalkDiscoveryImages(b *testing.B) {
 
 		for rf := range results {
 			fileCount.Add(1)
-			_ = rf.Path
+			PathPool.Put(rf.Path)
 			_ = rf.ModTimeUnix
 			_ = rf.SizeBytes
 		}
@@ -134,7 +133,6 @@ func BenchmarkParallelWalkDiscoveryImagesDirEntUnchanged(b *testing.B) {
 		walker := NewWalker(
 			WithBasenameInclude(benchWalkImageIncludeRegexp),
 			WithSizeNotZero(),
-			WithWalkPathStore(NewWalkPathStore()),
 			WithDirEntCatalog(getMap, check),
 		)
 		results, errs := walker.ParallelWalk(root)
@@ -149,7 +147,7 @@ func BenchmarkParallelWalkDiscoveryImagesDirEntUnchanged(b *testing.B) {
 
 		for rf := range results {
 			fileCount.Add(1)
-			_ = rf.Path
+			PathPool.Put(rf.Path)
 			_ = rf.ModTimeUnix
 			_ = rf.SizeBytes
 		}

@@ -45,6 +45,31 @@ func TestBacklogRoundTripIsFIFO(t *testing.T) {
 	}
 }
 
+// The walk reuses its path buffer once enqueue returns, so an item still held
+// in the backlog's memory must not share bytes with the caller's path.
+func TestBacklogItemDoesNotAliasCallerPath(t *testing.T) {
+	b, err := openBacklog(filepath.Join(t.TempDir(), "discovery-dque"))
+	if err != nil {
+		t.Fatalf("openBacklog: %v", err)
+	}
+	t.Cleanup(func() { _ = b.close() })
+
+	const want = "/gallery/alpha.jpg"
+	path := []byte(want)
+	if err = b.enqueue(PathWork{Path: path, MtimeUnix: 1, SizeBytes: 2}); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	copy(path, "/reused/buffer/xyz")
+
+	got, err := b.dequeue()
+	if err != nil {
+		t.Fatalf("dequeue: %v", err)
+	}
+	if string(got.Path) != want {
+		t.Errorf("dequeued Path = %q after the caller reused its buffer, want %q", got.Path, want)
+	}
+}
+
 func TestBacklogClosedReturnsClosedErrors(t *testing.T) {
 	b, err := openBacklog(filepath.Join(t.TempDir(), "discovery-dque"))
 	if err != nil {

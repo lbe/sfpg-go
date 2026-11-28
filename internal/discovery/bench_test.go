@@ -34,7 +34,6 @@ func benchWalk(root string, onReport func(parallelwalkdir.ReportedFile)) int64 {
 	w := parallelwalkdir.NewWalker(
 		parallelwalkdir.WithBasenameInclude(imageName),
 		parallelwalkdir.WithSizeNotZero(),
-		parallelwalkdir.WithWalkPathStore(parallelwalkdir.NewWalkPathStore()),
 	)
 	results, errs := w.ParallelWalk(root)
 	go func() {
@@ -50,7 +49,7 @@ func benchWalk(root string, onReport func(parallelwalkdir.ReportedFile)) int64 {
 }
 
 func workOf(f parallelwalkdir.ReportedFile) PathWork {
-	return PathWork{Path: f.Path, MtimeUnix: f.ModTimeUnix, SizeBytes: f.SizeBytes}
+	return PathWork{Path: *f.Path, MtimeUnix: f.ModTimeUnix, SizeBytes: f.SizeBytes}
 }
 
 // BenchmarkDiscoveryWalk_memoryEnqueue walks into an in-memory queue: the
@@ -82,6 +81,7 @@ func BenchmarkDiscoveryWalk_diskDqueEnqueueOnly(b *testing.B) {
 			if err := bl.enqueue(workOf(f)); err != nil {
 				b.Fatal(err)
 			}
+			parallelwalkdir.PathPool.Put(f.Path)
 		})
 		if err := bl.close(); err != nil {
 			b.Fatal(err)
@@ -122,6 +122,7 @@ func BenchmarkDiscoveryWalk_diskDqueWithDrainWorkers(b *testing.B) {
 			if err := bl.enqueue(workOf(f)); err != nil {
 				b.Fatal(err)
 			}
+			parallelwalkdir.PathPool.Put(f.Path)
 		})
 		for taken.Load() < n {
 			time.Sleep(50 * time.Millisecond)

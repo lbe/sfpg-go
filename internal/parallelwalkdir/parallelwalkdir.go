@@ -35,8 +35,8 @@
 //
 // ParallelWalk returns buffered results and errs channels. Drain both until closed.
 // Walk errors are non-fatal; callers log or count them. Scheduled directory paths
-// are carried as owned []byte inside dirWork. ReportedFile.Path is a subslice of
-// the walk's WalkPathStore arena (symlink-aware reported path), plus mtime and size from stat.
+// are carried as owned []byte inside dirWork. ReportedFile.Path is a PathPool
+// buffer holding the symlink-aware reported path, plus mtime and size from stat.
 //
 // # Test seams
 //
@@ -101,6 +101,16 @@ type dirWork struct {
 	root bool
 }
 
+// PathPool holds the buffers ReportedFile.Path comes in. A caller done with a
+// path returns it with PathPool.Put so the walk can reuse it.
+var PathPool = gensyncpool.New( //nolint:gochecknoglobals // shared with callers, who Put paths back directly.
+	func() *[]byte {
+		b := make([]byte, 0, 256)
+		return &b
+	},
+	func(b *[]byte) { *b = (*b)[:0] },
+)
+
 var dirWorkPool = gensyncpool.New(
 	func() *dirWork { return &dirWork{} },
 	resetDirWork,
@@ -140,8 +150,8 @@ type readDirBuffers struct {
 
 // ReportedFile is one file sent on the ParallelWalk results channel.
 type ReportedFile struct {
-	Path        []byte // Arena subslice from the walk's WalkPathStore; valid until store Reset or discard.
-	ModTimeUnix int64  // From the FileInfo used for filtering
+	Path        *[]byte // From PathPool; the receiver owns it and may return it with PathPool.Put.
+	ModTimeUnix int64   // From the FileInfo used for filtering
 	SizeBytes   int64
 }
 
@@ -172,19 +182,12 @@ type Walker struct {
 	getDirEntMap        GetDirEntMapFunc
 	checkIfFileModified CheckIfFileModifiedFunc
 	hasDirEntCatalog    bool
-
-	pathStore *WalkPathStore // Bump arena for reported paths; default created in ParallelWalk when nil.
 }
 
 // ParallelWalk traverses rootPath. The returned channels are read-only; both close
 // when the walk finishes. The visited set is not cleared between calls, so create
 // a new Walker for each walk.
 func (w *Walker) ParallelWalk(rootPath string) (<-chan ReportedFile, <-chan error) {
-	if w.pathStore == nil {
-		w.pathStore = NewWalkPathStore()
-	}
-	w.pathStore.Reset()
-
 	n := w.workers()
 	dirChCap := n * 1024
 	if w.dirChCapacity > 0 {
@@ -484,18 +487,17 @@ func (w *Walker) processDir(work *dirWork, schedule func(*dirWork), dirBufs *rea
 }
 
 func (w *Walker) sendReported(reportedBuf []byte, reportedLen int, info fs.FileInfo) {
-	if w.pathStore == nil {
-		w.pathStore = NewWalkPathStore()
-	}
+	path := PathPool.Get()
+	*path = append(*path, reportedBuf[:reportedLen]...)
 	rf := ReportedFile{
-		Path:        w.pathStore.AppendPath(reportedBuf, reportedLen),
+		Path:        path,
 		ModTimeUnix: info.ModTime().Unix(),
 		SizeBytes:   info.Size(),
 	}
 	select {
 	case w.results <- rf:
 	case <-w.ctx.Done():
-		return
+		PathPool.Put(path)
 	}
 }
 
@@ -551,14 +553,6 @@ func NewWalker(opts ...Option) *Walker {
 	}
 
 	return w
-}
-
-// WithWalkPathStore sets the bump arena for reported paths. When unset,
-// ParallelWalk allocates a default store for the Walker.
-func WithWalkPathStore(store *WalkPathStore) Option {
-	return func(w *Walker) {
-		w.pathStore = store
-	}
 }
 
 // WithContext sets cancellation for the walk. When cancelled, the feeder stops

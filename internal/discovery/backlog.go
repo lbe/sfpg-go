@@ -20,11 +20,18 @@ type PathWork struct {
 	Path      []byte
 	MtimeUnix int64
 	SizeBytes int64
+
+	// enc is the item's encoding once enqueue has made it; Path then points
+	// into it, so the queued item owns its path.
+	enc []byte
 }
 
 // GobEncode encodes w for the backlog: big-endian mtime, size and path length,
 // then the path.
 func (w PathWork) GobEncode() ([]byte, error) {
+	if w.enc != nil {
+		return w.enc, nil
+	}
 	buf := make([]byte, 8+8+4+len(w.Path))
 	binary.BigEndian.PutUint64(buf[0:8], uint64(w.MtimeUnix))
 	binary.BigEndian.PutUint64(buf[8:16], uint64(w.SizeBytes))
@@ -73,8 +80,17 @@ func openBacklog(dir string) (*backlog, error) {
 	return &backlog{dq: dq}, nil
 }
 
+// enqueue adds w to the backlog. The queue keeps recent items in memory, so
+// the queued item takes a copy of w.Path inside its encoding, made once here
+// instead of when the queue encodes it; the caller may reuse w.Path as soon as
+// enqueue returns.
 func (b *backlog) enqueue(w PathWork) error {
-	if err := b.dq.Enqueue(&w); err != nil {
+	enc, err := w.GobEncode()
+	if err != nil {
+		return err
+	}
+	w.Path, w.enc = enc[len(enc)-len(w.Path):], enc
+	if err = b.dq.Enqueue(&w); err != nil {
 		if errors.Is(err, dque.ErrQueueClosed) {
 			return queue.ErrClosedQueue
 		}

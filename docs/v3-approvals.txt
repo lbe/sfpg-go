@@ -10,3 +10,16 @@ api: ./internal/metadata.Extractor.WASMServers: func (e *Extractor) WASMServers(
 api: ./internal/server/files.NewFileProcessor: changed from func(string) FileProcessor to func(string, *github.com/lbe/sfpg-go/internal/metadata.Extractor) FileProcessor
 module + {"Replace":{"Old":{"Path":"github.com/ncruces/go-exiftool"},"New":{"Path":"github.com/lbe/go-exiftool","Version":"v0.4.3"}}}
 module + {"Require":{"Path":"github.com/ncruces/go-exiftool","Version":"v0.4.2"}}
+
+# discovery path arena replaced by parallelwalkdir.PathPool, approved by the user on 2026-11-27.
+api: ./internal/parallelwalkdir.NewWalkPathStore: removed
+api: ./internal/parallelwalkdir.PathPool: 		b := make([]byte, 0, 256)
+api: ./internal/parallelwalkdir.PathPool: 		return &b
+api: ./internal/parallelwalkdir.PathPool: 	func() *[]byte {
+api: ./internal/parallelwalkdir.PathPool: 	func(b *[]byte) { *b = (*b)[:0] },
+api: ./internal/parallelwalkdir.PathPool: 	},
+api: ./internal/parallelwalkdir.PathPool: )
+api: ./internal/parallelwalkdir.PathPool: var PathPool = gensyncpool.New(
+api: ./internal/parallelwalkdir.ReportedFile.Path: changed from []byte to *[]byte
+api: ./internal/parallelwalkdir.WalkPathStore: removed
+api: ./internal/parallelwalkdir.WithWalkPathStore: removed

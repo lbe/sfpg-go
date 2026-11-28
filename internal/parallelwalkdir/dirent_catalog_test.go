@@ -172,7 +172,7 @@ func TestParallelWalk_DirEntCatalog_modifiedReports(t *testing.T) {
 	if len(errs) != 0 || len(results) != 1 {
 		t.Fatalf("results=%d errs=%v", len(results), errs)
 	}
-	rp := string(results[0].Path)
+	rp := string(*results[0].Path)
 	if !strings.HasSuffix(rp, "photo.jpg") {
 		t.Fatalf("path %q", rp)
 	}
@@ -288,7 +288,6 @@ func TestParallelWalk_DirEntCatalog_noSendReportedAllocs(t *testing.T) {
 	opts := []parallelwalkdir.Option{
 		parallelwalkdir.WithBasenameInclude(catalogWalkImageInclude),
 		parallelwalkdir.WithSizeNotZero(),
-		parallelwalkdir.WithWalkPathStore(parallelwalkdir.NewWalkPathStore()),
 		parallelwalkdir.WithDirEntCatalog(getMap, unchangedCheck),
 	}
 	baseline := testing.AllocsPerRun(5, func() { drainParallelWalk(emptyRoot, opts...) })

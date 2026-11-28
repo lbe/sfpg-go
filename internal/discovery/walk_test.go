@@ -35,7 +35,7 @@ func TestWalkQueuesOnlyNonEmptyImages(t *testing.T) {
 	s := newTestService(t, Config{ImagesDir: dir, NormalizedImagesDir: filepath.ToSlash(dir)}, Deps{
 		Catalog: emptyCatalog,
 	})
-	s.walk(t.Context(), parallelwalkdir.NewWalkPathStore())
+	s.walk(t.Context())
 
 	got := queueContents(t, s.backlog)
 	sort.Strings(got)
@@ -74,7 +74,7 @@ func TestWalkSkipsCatalogedUnchangedFiles(t *testing.T) {
 	s := newTestService(t, Config{ImagesDir: dir, NormalizedImagesDir: filepath.ToSlash(dir)}, Deps{
 		Catalog: catalog,
 	})
-	s.walk(t.Context(), parallelwalkdir.NewWalkPathStore())
+	s.walk(t.Context())
 
 	want := []string{filepath.Join(dir, "stale.jpg")}
 	if got := queueContents(t, s.backlog); !slices.Equal(got, want) {

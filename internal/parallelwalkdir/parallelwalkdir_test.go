@@ -164,7 +164,7 @@ func drainChannels(t *testing.T, resultsChan <-chan ReportedFile, errChan <-chan
 			if !ok {
 				resultsChan = nil
 			} else {
-				files = append(files, string(reported.Path))
+				files = append(files, string(*reported.Path))
 			}
 		case err, ok := <-errChan:
 			if !ok {
@@ -283,7 +283,7 @@ func testWalkWithWalker(t *testing.T, root string, walker *Walker, expectedFiles
 			if !ok {
 				resultsChan = nil
 			} else {
-				actualFiles = append(actualFiles, reportedPathForWalkTest(root, string(path.Path)))
+				actualFiles = append(actualFiles, reportedPathForWalkTest(root, string(*path.Path)))
 			}
 		case err, ok := <-errChan:
 			if !ok {
@@ -481,8 +481,8 @@ func TestFilterAndReportFile(t *testing.T) {
 
 	select {
 	case rf := <-w.results:
-		if !strings.HasSuffix(string(rf.Path), "a.txt") {
-			t.Fatalf("path=%q", string(rf.Path))
+		if !strings.HasSuffix(string(*rf.Path), "a.txt") {
+			t.Fatalf("path=%q", string(*rf.Path))
 		}
 	default:
 		t.Fatal("expected result on include match")
@@ -521,7 +521,7 @@ func TestFilterAndReportFile(t *testing.T) {
 	w3.filterAndReportFile(photoPath, len(photoPath), &fakeFileInfo{name: "photo.jpg", size: 12}, false, nil, nil)
 	select {
 	case rf := <-w3.results:
-		if string(rf.Path) != "/p/photo.jpg" || rf.SizeBytes != 12 {
+		if string(*rf.Path) != "/p/photo.jpg" || rf.SizeBytes != 12 {
 			t.Fatalf("rf=%+v", rf)
 		}
 	default:
@@ -847,7 +847,7 @@ drainLoop:
 					break drainLoop
 				}
 			} else {
-				results = append(results, string(path.Path))
+				results = append(results, string(*path.Path))
 			}
 		case _, ok := <-errChan:
 			if !ok {

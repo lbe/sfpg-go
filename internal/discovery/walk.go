@@ -60,8 +60,8 @@ func (s *Service) modified(_ []byte, info fs.FileInfo, st parallelwalkdir.DirEnt
 }
 
 // walk walks the images directory and queues each new or changed image on the
-// backlog. Paths are kept in store until the run's drain is done.
-func (s *Service) walk(ctx context.Context, store *parallelwalkdir.WalkPathStore) {
+// backlog. The backlog copies each path, so its buffer goes back to the walk.
+func (s *Service) walk(ctx context.Context) {
 	slog.Info("walkImageDir for all images Started", "dir", s.cfg.ImagesDir)
 	s.senders.Add(1)
 	defer s.senders.Add(-1)
@@ -71,16 +71,20 @@ func (s *Service) walk(ctx context.Context, store *parallelwalkdir.WalkPathStore
 		parallelwalkdir.WithContext(ctx),
 		parallelwalkdir.WithBasenameInclude(imageName),
 		parallelwalkdir.WithSizeNotZero(),
-		parallelwalkdir.WithWalkPathStore(store),
 		parallelwalkdir.WithDirEntCatalog(s.deps.Catalog, s.modified),
 	)
 	results, errs := walker.ParallelWalk(s.cfg.ImagesDir)
 	eg.Go(func() error {
 		for f := range results {
-			if err := s.backlog.enqueue(PathWork{Path: f.Path, MtimeUnix: f.ModTimeUnix, SizeBytes: f.SizeBytes}); err != nil {
+			err := s.backlog.enqueue(PathWork{Path: *f.Path, MtimeUnix: f.ModTimeUnix, SizeBytes: f.SizeBytes})
+			if err != nil {
+				err = fmt.Errorf("failed to enqueue file %q: %w", *f.Path, err)
+			}
+			parallelwalkdir.PathPool.Put(f.Path)
+			if err != nil {
 				for range results {
 				}
-				return fmt.Errorf("failed to enqueue file %q: %w", string(f.Path), err)
+				return err
 			}
 		}
 		return nil

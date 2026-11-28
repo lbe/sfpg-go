@@ -848,12 +848,12 @@ inside `processDir` on a send (pre-feeder deadlock).
 
 Per-worker `readDirBuffers` (`pathBuf`, `reportedBuf`, `joinBuf`) build child
 paths without per-entry `filepath.Join`; `osza.ReadDir` + `Entry.Info(joinBuf)`
-supply file metadata on the hot path. `ReportedFile.Path` is a subslice of the
-walk's [`WalkPathStore`](../internal/parallelwalkdir/walk_path_store.go) bump arena
-(`Service.Run` creates one store per run and passes it with `WithWalkPathStore`).
-Subslices stay valid until `waitDrained` returns; `importFile` converts with
-`string(w.Path)` when a worker takes the item. `Service.Run` calls `Reset()` on
-the store only after the drain completes. Production discovery
+supply file metadata on the hot path. `ReportedFile.Path` is a buffer from
+`parallelwalkdir.PathPool`. `Service.walk` returns it with `PathPool.Put` as soon
+as `backlog.enqueue` returns: enqueue builds the item's encoding once and points
+`PathWork.Path` into it, so items the dque keeps in memory own their path and
+the walk holds only the paths in flight, not one per file for the whole run.
+Production discovery
 filters with `WithBasenameInclude` and `WithSizeNotZero`, which the catalog mode
 requires.
 
