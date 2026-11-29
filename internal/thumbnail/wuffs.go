@@ -10,7 +10,8 @@ import (
 	wuffs "github.com/lbe/wuffs-wasm"
 )
 
-// wuffsTrimBytes is the decode output above which a Wuffs decode is followed by Trim.
+// wuffsTrimBytes is the decode output or source size above which a Wuffs
+// decode is followed by Trim.
 const wuffsTrimBytes = 4 << 20
 
 // decodeWuffs decodes the PNG or GIF in g.data with g's Wuffs decoder: a PNG
@@ -55,9 +56,7 @@ func (g *Generator) decodeWuffs(ctx context.Context, format uint32) (img image.I
 		if _, err = g.decoder.DecodeRGBA(dst, g.data); err != nil {
 			return nil, err
 		}
-		if size > wuffsTrimBytes {
-			g.decoder.Trim()
-		}
+		g.trimAfter(size)
 		return dst, nil
 	}
 	clear(dst.Pix)
@@ -65,10 +64,16 @@ func (g *Generator) decodeWuffs(ctx context.Context, format uint32) (img image.I
 	if err != nil {
 		return nil, err
 	}
-	if size > wuffsTrimBytes {
+	g.trimAfter(size)
+	return frameView(dst, *frame)
+}
+
+// trimAfter trims g's decoder after a decode of size bytes of pixels from
+// g.data when either filled more than wuffsTrimBytes of guest memory.
+func (g *Generator) trimAfter(size int) {
+	if size > wuffsTrimBytes || len(g.data) > wuffsTrimBytes {
 		g.decoder.Trim()
 	}
-	return frameView(dst, *frame)
 }
 
 // wuffsLayout checks the image's layout against both this package's and

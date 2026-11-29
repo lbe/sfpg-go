@@ -1010,11 +1010,11 @@ flowchart TD
 **Processing Steps** (`processFileContents`):
 
 1. **Walk-only modification gate** - Unchanged images are filtered during the `parallelwalkdir` catalog compare; dequeued workers always process the file (no worker-side DB modification skip).
-2. **Read** - `Generator.Read` reads the whole file once into a buffer the generator reuses. Reads of all generators share a 192 MiB in-flight byte budget, charged by the size the walk saw.
+2. **Read** - `Generator.Read` reads the file once into a buffer the generator reuses, computing its MD5 as it reads. It keeps the whole file except a GIF, which it keeps only through its first image plus a trailer byte; the rest of a GIF is read only to be hashed. A GIF whose blocks cannot be followed, or that ends inside its first image, is kept whole. Reads of all generators share a 192 MiB in-flight byte budget, charged by the size the walk saw; a GIF's charge drops to the memory kept once its first image is read.
 3. **MIME detection** - `http.DetectContentType` on the bytes. A type that does not start with `image` fails the file as `non-image`.
 4. **Metadata extraction** - `Extractor.Extract` runs ExifTool on the file path and returns EXIF, IPTC, and XMP as plain Go values. An ExifTool error fails the file (reason `exif`).
 5. **Image config** - `image.DecodeConfig` reads width and height.
-6. **Thumbnail and hashes** - `Generator.GenerateThumbnailAndHashes` decodes the image, makes one thumbnail (size label `"m"`, fit in a 200x150 box, JPEG), and computes the MD5 of the file bytes and the pHash of the decoded pixels.
+6. **Thumbnail and hashes** - `Generator.GenerateThumbnailAndHashes` decodes the image, makes one thumbnail (size label `"m"`, fit in a 200x150 box, JPEG), and returns the MD5 of all the file bytes, from `Read`, and the pHash of the decoded pixels.
 7. **Database write** - `importFile` submits the file to the `Writer`, which writes batches as described in [§5.1](#51-database-writer). A file that failed in steps 2 to 6 is submitted as an `InvalidFile` instead, if a fresh stat of it succeeds (see [§7.1.1](#711-discovery-walk-metadata-and-walk-only-gate)), with its reason: `non-image`, `decode`, `thumbnail`, `exif`, `open`, or `unknown` (`files.InvalidReason`). A file whose processing was canceled is not recorded, so the next run processes it again.
 
 When the walk ends, `waitDrained` polls every 100 ms until no walk is queueing, the backlog is empty, no file is in flight, and the Writer has no pending writes. `Run` then saves the run counters to `module_state` and calls `Writer.RebuildFolderIndex`. A rebuild error is returned from `Run` (wrapping `database.ErrFolderIndexRebuild`).
@@ -1040,7 +1040,7 @@ When the walk ends, `waitDrained` polls every 100 ms until no walk is queueing, 
 - **Other formats** go through the standard `image` registry. The `thumbnail` package registers WebP (`golang.org/x/image/webp`); a format with no registered decoder fails.
 - **Resize and encode** - the decoded image is scaled with `draw.ApproxBiLinear` into a reused canvas and encoded with stdlib `image/jpeg.Encode` (go-scaled-jpeg is decode-only).
 - **pHash** - `go-image-phash` computes a 64-bit hash from the decoded pixels (for a JPEG, at the DCT-scaled size). If the hash cannot be computed, it is logged and stored as 0.
-- **Memory** - a `thumbnail.Pool` shares its budgets across generators: up to 256 MiB (`RetainedBytes`) of scratch memory kept between files, and one slot at a time for a decode that needs more than the retained size. Wuffs decoder memory is outside the Go heap: a generator keeps its decoder, trims it after a decode with more than 4 MiB of output, and closes it after a failed decode.
+- **Memory** - a `thumbnail.Pool` shares its budgets across generators: up to 256 MiB (`RetainedBytes`) of scratch memory kept between files, and one slot at a time for a decode that needs more than the retained size. Wuffs decoder memory is outside the Go heap: a generator keeps its decoder, trims it after a decode with more than 4 MiB of output or source, and closes it after a failed decode.
 
 ### 7.3 Task Scheduler
 

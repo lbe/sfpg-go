@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"image"
 	"image/jpeg"
 	"io"
@@ -69,7 +70,7 @@ func (p *Pool) Get() *Generator {
 		p.idle = p.idle[:n-1]
 		return g
 	}
-	return &Generator{pool: p}
+	return &Generator{pool: p, md5: md5.New()}
 }
 
 // Put ends g's current file and keeps g for reuse. After Close, g is
@@ -128,18 +129,26 @@ type Generator struct {
 	// decoder is made on the first PNG or GIF and kept for later files. It is
 	// closed after a failed Wuffs decode and at release.
 	decoder *wuffs.Decoder
-	probe   [1]byte // reads past a full buffer
+	probe   [1]byte   // reads past a full buffer
+	md5     hash.Hash // MD5 of the current file, reset by Read
 
 	// The current file.
-	data      []byte // the file's bytes
-	inflight  int64  // charge held against the pool's in-flight budget
-	oversized bool   // holds the pool's oversized slot
+	data      []byte         // the bytes kept by Read
+	sum       [md5.Size]byte // MD5 of all the file's bytes
+	inflight  int64          // charge held against the pool's in-flight budget
+	oversized bool           // holds the pool's oversized slot
 }
 
-// Read reads the whole file from r, ending any file g read before. size is
-// the size seen by the walk: it sets the file's charge against the in-flight
-// budget, taken before reading, and pre-sizes the buffer. The returned bytes
-// belong to g until it is Put.
+// Read reads the file from r, ending any file g read before, and hashes all of
+// it. It keeps the whole file, except a GIF: the thumbnail is made from its
+// first frame, so it keeps the GIF through its first image, followed by a
+// trailer. A GIF whose blocks it cannot follow, or that ends inside its first
+// image, is kept whole.
+//
+// size is the size seen by the walk: it sets the file's charge against the
+// in-flight budget, taken before reading, and pre-sizes the buffer of a file
+// that is not a GIF. A GIF's charge drops to the memory kept once its first
+// image is read. The returned bytes belong to g until it is Put.
 func (g *Generator) Read(ctx context.Context, r io.Reader, size int64) ([]byte, error) {
 	g.endFile()
 	weight := min(max(size, readChunk), inflightBytes)
@@ -147,28 +156,57 @@ func (g *Generator) Read(ctx context.Context, r io.Reader, size int64) ([]byte, 
 		return nil, err
 	}
 	g.inflight = weight
+	g.md5.Reset()
 
 	buf := g.source[:0]
 	var err error
-	if size > 0 && size <= inflightBytes && int(size) > cap(buf) {
-		if buf, err = g.grow(ctx, buf, int(size)); err != nil {
+	if cap(buf) < readChunk {
+		if buf, err = g.grow(ctx, buf, readChunk); err != nil {
 			return nil, err
 		}
 	}
+	var gif gifScanner
+	scanning := true  // the file may be a GIF whose first image is not yet read
+	hashOnly := false // the GIF's first image is kept; the rest is only hashed
 	for empty := 0; ; {
 		var n int
 		var readErr error
-		if len(buf) < cap(buf) {
+		switch {
+		case hashOnly:
+			// keepFirstImage left at least readChunk bytes free after the kept ones.
+			n, readErr = r.Read(buf[len(buf):cap(buf)])
+			g.md5.Write(buf[len(buf) : len(buf)+n])
+		case len(buf) < cap(buf):
 			n, readErr = r.Read(buf[len(buf):min(cap(buf), len(buf)+readChunk)])
+			g.md5.Write(buf[len(buf) : len(buf)+n])
 			buf = buf[:len(buf)+n]
-		} else {
+		default:
 			// The buffer is full, often because the walk size was exact. Grow
 			// only if the file has more.
 			if n, readErr = r.Read(g.probe[:]); n > 0 {
 				if buf, err = g.grow(ctx, buf, nextCapacity(len(buf))); err != nil {
 					return nil, err
 				}
+				g.md5.Write(g.probe[:])
 				buf = append(buf, g.probe[0])
+			}
+		}
+		if scanning {
+			end, ok := gif.scan(buf)
+			switch {
+			case end > 0:
+				if buf, err = g.keepFirstImage(ctx, buf, end); err != nil {
+					return nil, err
+				}
+				scanning, hashOnly = false, true
+			case !ok:
+				// Not a GIF to cut: read the whole file, pre-sized by the walk.
+				scanning = false
+				if size > 0 && size <= inflightBytes && int(size) > cap(buf) {
+					if buf, err = g.grow(ctx, buf, int(size)); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 		if err = ctx.Err(); err != nil {
@@ -187,6 +225,27 @@ func (g *Generator) Read(ctx context.Context, r io.Reader, size int64) ([]byte, 
 		}
 	}
 	g.data = buf
+	g.md5.Sum(g.sum[:0])
+	return buf, nil
+}
+
+// keepFirstImage cuts buf after a GIF's first image, which ends at end, and
+// appends a trailer, leaving at least readChunk bytes free after it for
+// reading the rest of the file to hash. The file's in-flight charge drops to
+// the buffer's capacity.
+func (g *Generator) keepFirstImage(ctx context.Context, buf []byte, end int) ([]byte, error) {
+	buf = buf[:end]
+	if cap(buf)-end < 1+readChunk {
+		var err error
+		if buf, err = g.grow(ctx, buf, end+1+readChunk); err != nil {
+			return nil, err
+		}
+	}
+	buf = append(buf, gifTrailer)
+	if keep := max(int64(cap(buf)), readChunk); keep < g.inflight {
+		g.pool.inflight.Release(g.inflight - keep)
+		g.inflight = keep
+	}
 	return buf, nil
 }
 
@@ -231,8 +290,8 @@ func (g *Generator) takeOversized(ctx context.Context) error {
 }
 
 // GenerateThumbnailAndHashes decodes the file read by Read, makes the gallery
-// thumbnail, and hashes the file: MD5 of its bytes, pHash of its decoded
-// pixels. srcW and srcH are the image's dimensions. A pHash that cannot be
+// thumbnail, and returns the file's hashes: MD5 of all its bytes, from Read,
+// and pHash of its decoded pixels. srcW and srcH are the image's dimensions. A pHash that cannot be
 // computed is logged and returned as 0.
 func (g *Generator) GenerateThumbnailAndHashes(ctx context.Context, srcW, srcH int) (thumb *bytes.Buffer, md5Hex string, phash int64, err error) {
 	if g.data == nil {
@@ -265,7 +324,6 @@ func (g *Generator) GenerateThumbnailAndHashes(ctx context.Context, srcW, srcH i
 		return nil, "", 0, err
 	}
 
-	sum := md5.Sum(g.data)
 	hash, phashErr := sourcePHash64(src)
 	if phashErr != nil {
 		slog.Error("GenerateThumbnailAndHashes source pHash", "err", phashErr)
@@ -275,7 +333,7 @@ func (g *Generator) GenerateThumbnailAndHashes(ctx context.Context, srcW, srcH i
 		PutBytesBuffer(thumb)
 		return nil, "", 0, err
 	}
-	return thumb, hex.EncodeToString(sum[:]), int64(hash), nil
+	return thumb, hex.EncodeToString(g.sum[:]), int64(hash), nil
 }
 
 // decodeOther decodes a JPEG or a format registered with the image package.
