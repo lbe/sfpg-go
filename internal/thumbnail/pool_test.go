@@ -192,25 +192,23 @@ func TestReadInflightBudget(t *testing.T) {
 	p.inflight.Release(inflightBytes)
 }
 
-func TestReadOversizedSlot(t *testing.T) {
+// A source larger than the retained size is bounded by the in-flight budget
+// only: it takes none of the decode budget and is not kept.
+func TestReadLargeSourceTakesNoDecodeBudget(t *testing.T) {
 	p := newPool(t)
 	big := make([]byte, sourceRetainBytes+1)
 	g := p.Get()
+	defer p.Put(g)
 	if _, err := g.Read(t.Context(), bytes.NewReader(big), int64(len(big))); err != nil {
 		t.Fatal(err)
 	}
-	if !g.oversized || p.oversized.TryAcquire(1) {
-		t.Fatal("a source larger than the retained size does not hold the oversized slot")
+	if g.decodeCharge != 0 || !p.decodes.TryAcquire(DecodeBudgetBytes) {
+		t.Fatal("reading a large source took decode budget")
 	}
+	p.decodes.Release(DecodeBudgetBytes)
 	if cap(g.source) > sourceRetainBytes {
 		t.Errorf("kept a %d-byte source buffer, want at most %d", cap(g.source), sourceRetainBytes)
 	}
-
-	p.Put(g)
-	if !p.oversized.TryAcquire(1) {
-		t.Error("the oversized slot was not given back at Put")
-	}
-	p.oversized.Release(1)
 }
 
 func TestRetainBudget(t *testing.T) {
@@ -371,49 +369,37 @@ func TestWuffsGIFFirstFrameAtItsBounds(t *testing.T) {
 	samePixels(t, got, want)
 }
 
-// TestReadWaitsOnBudgets checks that a Read blocked on the in-flight budget
-// or the oversized slot waits until it is canceled.
-func TestReadWaitsOnBudgets(t *testing.T) {
-	big := make([]byte, sourceRetainBytes+1)
-	for name, tt := range map[string]struct {
-		holderData []byte
-		holderSize int64
-		data       []byte
-	}{
-		"in flight": {[]byte("x"), inflightBytes + 1, []byte("x")},
-		"oversized": {big, int64(len(big)), big},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				p := NewPool()
-				defer p.Close()
-				holder := p.Get()
-				defer p.Put(holder)
-				if _, err := holder.Read(t.Context(), bytes.NewReader(tt.holderData), tt.holderSize); err != nil {
-					t.Fatal(err)
-				}
+// TestReadWaitsOnBudget checks that a Read blocked on the in-flight budget
+// waits until it is canceled.
+func TestReadWaitsOnBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := NewPool()
+		defer p.Close()
+		holder := p.Get()
+		defer p.Put(holder)
+		if _, err := holder.Read(t.Context(), bytes.NewReader([]byte("x")), inflightBytes+1); err != nil {
+			t.Fatal(err)
+		}
 
-				ctx, cancel := context.WithCancel(t.Context())
-				other := p.Get()
-				defer p.Put(other)
-				done := make(chan error, 1)
-				go func() {
-					_, err := other.Read(ctx, bytes.NewReader(tt.data), int64(len(tt.data)))
-					done <- err
-				}()
-				synctest.Wait()
-				select {
-				case err := <-done:
-					t.Fatalf("Read returned %v while the budget was held", err)
-				default:
-				}
-				cancel()
-				if err := <-done; !errors.Is(err, context.Canceled) {
-					t.Errorf("Read = %v, want %v", err, context.Canceled)
-				}
-			})
-		})
-	}
+		ctx, cancel := context.WithCancel(t.Context())
+		other := p.Get()
+		defer p.Put(other)
+		done := make(chan error, 1)
+		go func() {
+			_, err := other.Read(ctx, bytes.NewReader([]byte("x")), 1)
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("Read returned %v while the budget was held", err)
+		default:
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Read = %v, want %v", err, context.Canceled)
+		}
+	})
 }
 
 // generateOn decodes a 40×30 PNG with g, so g makes its decoder.
@@ -429,7 +415,7 @@ func generateOn(t *testing.T, g *Generator) {
 }
 
 // A progressive JPEG whose coefficients exceed the retained decode memory
-// takes the oversized slot before it is decoded. It leaves the Wuffs decoder
+// is charged against the decode budget before it is decoded. It leaves the Wuffs decoder
 // for the Generator's next PNG or GIF, even when its decode fails.
 func TestDecoderKeptAfterLargeJPEG(t *testing.T) {
 	p := newPool(t)
@@ -440,8 +426,8 @@ func TestDecoderKeptAfterLargeJPEG(t *testing.T) {
 	if _, _, _, err := g.GenerateThumbnailAndHashes(t.Context(), 12000, 9000); err == nil {
 		t.Fatal("a header-only JPEG decoded")
 	}
-	if !g.oversized {
-		t.Fatal("the oversized slot was not taken")
+	if g.decodeCharge == 0 {
+		t.Fatal("the decode was not charged")
 	}
 	p.Put(g)
 
@@ -454,27 +440,27 @@ func TestDecoderKeptAfterLargeJPEG(t *testing.T) {
 
 // A source larger than the retained size keeps the decoder for the
 // Generator's next file.
-func TestDecoderKeptAfterOversizedSource(t *testing.T) {
+func TestDecoderKeptAfterLargeSource(t *testing.T) {
 	p := newPool(t)
 	g := p.Get()
 	generateOn(t, g)
 	decoder := g.decoder
 	readInto(t, g, make([]byte, sourceRetainBytes+1))
 	if g.decoder != decoder {
-		t.Fatalf("decoder = %p before the oversized file ends, want the PNG's decoder %p", g.decoder, decoder)
+		t.Fatalf("decoder = %p before the large file ends, want the PNG's decoder %p", g.decoder, decoder)
 	}
 	p.Put(g)
 
 	g = p.Get()
 	defer p.Put(g)
 	if g.decoder != decoder {
-		t.Errorf("decoder = %p after an oversized source, want the PNG's decoder %p", g.decoder, decoder)
+		t.Errorf("decoder = %p after a large source, want the PNG's decoder %p", g.decoder, decoder)
 	}
 }
 
-// A PNG whose decode exceeds the retained decode memory takes the oversized
-// slot, and the decoder is kept for the Generator's next file.
-func TestDecoderKeptAfterOversizedDecode(t *testing.T) {
+// A PNG whose decode exceeds the retained decode memory is charged against
+// the decode budget, and the decoder is kept for the Generator's next file.
+func TestDecoderKeptAfterLargeDecode(t *testing.T) {
 	p := newPool(t)
 	g := p.Get()
 	generateOn(t, g)
@@ -483,15 +469,15 @@ func TestDecoderKeptAfterOversizedDecode(t *testing.T) {
 	if _, _, _, err := g.GenerateThumbnailAndHashes(t.Context(), 2100, 2100); err != nil {
 		t.Fatal(err)
 	}
-	if !g.oversized {
-		t.Fatal("the oversized slot was not taken")
+	if g.decodeCharge == 0 {
+		t.Fatal("the decode was not charged")
 	}
 	p.Put(g)
 
 	g = p.Get()
 	defer p.Put(g)
 	if g.decoder != decoder {
-		t.Errorf("decoder = %p after an oversized decode, want the PNG's decoder %p", g.decoder, decoder)
+		t.Errorf("decoder = %p after a large decode, want the PNG's decoder %p", g.decoder, decoder)
 	}
 }
 

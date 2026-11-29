@@ -25,10 +25,16 @@ import (
 // RetainedBytes is the most scratch memory all Generators keep between files.
 const RetainedBytes = 256 << 20
 
+// DecodeBudgetBytes is the most memory decodes that do not fit the retained
+// decode memory use at once, as estimated before each decode. A decode
+// estimated at more than the budget takes all of it and runs alone.
+const DecodeBudgetBytes = 512 << 20
+
 const (
 	// A Generator keeps at most this much source buffer and this much decode
-	// memory (decoded pixels plus the gallery canvas) between files. A file
-	// needing more takes the oversized slot and uses memory dropped after it.
+	// memory (decoded pixels plus the gallery canvas) between files. A larger
+	// source is bounded by the in-flight budget, a larger decode by
+	// DecodeBudgetBytes, and their memory is dropped after the file.
 	sourceRetainBytes = 8 << 20
 	decodeRetainBytes = 16 << 20
 
@@ -43,9 +49,9 @@ const (
 
 // Pool hands out Generators and owns the memory budgets they share.
 type Pool struct {
-	inflight  *semaphore.Weighted
-	oversized *semaphore.Weighted
-	retained  atomic.Int64 // bytes kept by all Generators, at most RetainedBytes
+	inflight *semaphore.Weighted
+	decodes  *semaphore.Weighted // DecodeBudgetBytes
+	retained atomic.Int64        // bytes kept by all Generators, at most RetainedBytes
 
 	mu     sync.Mutex
 	idle   []*Generator
@@ -55,8 +61,8 @@ type Pool struct {
 // NewPool returns an empty pool.
 func NewPool() *Pool {
 	return &Pool{
-		inflight:  semaphore.NewWeighted(inflightBytes),
-		oversized: semaphore.NewWeighted(1),
+		inflight: semaphore.NewWeighted(inflightBytes),
+		decodes:  semaphore.NewWeighted(DecodeBudgetBytes),
 	}
 }
 
@@ -133,10 +139,10 @@ type Generator struct {
 	md5     hash.Hash // MD5 of the current file, reset by Read
 
 	// The current file.
-	data      []byte         // the bytes kept by Read
-	sum       [md5.Size]byte // MD5 of all the file's bytes
-	inflight  int64          // charge held against the pool's in-flight budget
-	oversized bool           // holds the pool's oversized slot
+	data         []byte         // the bytes kept by Read
+	sum          [md5.Size]byte // MD5 of all the file's bytes
+	inflight     int64          // charge held against the pool's in-flight budget
+	decodeCharge int64          // charge held against the pool's decode budget
 }
 
 // Read reads the file from r, ending any file g read before, and hashes all of
@@ -159,11 +165,8 @@ func (g *Generator) Read(ctx context.Context, r io.Reader, size int64) ([]byte, 
 	g.md5.Reset()
 
 	buf := g.source[:0]
-	var err error
 	if cap(buf) < readChunk {
-		if buf, err = g.grow(ctx, buf, readChunk); err != nil {
-			return nil, err
-		}
+		buf = g.grow(buf, readChunk)
 	}
 	var gif gifScanner
 	scanning := true  // the file may be a GIF whose first image is not yet read
@@ -184,9 +187,7 @@ func (g *Generator) Read(ctx context.Context, r io.Reader, size int64) ([]byte, 
 			// The buffer is full, often because the walk size was exact. Grow
 			// only if the file has more.
 			if n, readErr = r.Read(g.probe[:]); n > 0 {
-				if buf, err = g.grow(ctx, buf, nextCapacity(len(buf))); err != nil {
-					return nil, err
-				}
+				buf = g.grow(buf, nextCapacity(len(buf)))
 				g.md5.Write(g.probe[:])
 				buf = append(buf, g.probe[0])
 			}
@@ -195,21 +196,17 @@ func (g *Generator) Read(ctx context.Context, r io.Reader, size int64) ([]byte, 
 			end, ok := gif.scan(buf)
 			switch {
 			case end > 0:
-				if buf, err = g.keepFirstImage(ctx, buf, end); err != nil {
-					return nil, err
-				}
+				buf = g.keepFirstImage(buf, end)
 				scanning, hashOnly = false, true
 			case !ok:
 				// Not a GIF to cut: read the whole file, pre-sized by the walk.
 				scanning = false
 				if size > 0 && size <= inflightBytes && int(size) > cap(buf) {
-					if buf, err = g.grow(ctx, buf, int(size)); err != nil {
-						return nil, err
-					}
+					buf = g.grow(buf, int(size))
 				}
 			}
 		}
-		if err = ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if errors.Is(readErr, io.EOF) {
@@ -233,20 +230,17 @@ func (g *Generator) Read(ctx context.Context, r io.Reader, size int64) ([]byte, 
 // appends a trailer, leaving at least readChunk bytes free after it for
 // reading the rest of the file to hash. The file's in-flight charge drops to
 // the buffer's capacity.
-func (g *Generator) keepFirstImage(ctx context.Context, buf []byte, end int) ([]byte, error) {
+func (g *Generator) keepFirstImage(buf []byte, end int) []byte {
 	buf = buf[:end]
 	if cap(buf)-end < 1+readChunk {
-		var err error
-		if buf, err = g.grow(ctx, buf, end+1+readChunk); err != nil {
-			return nil, err
-		}
+		buf = g.grow(buf, end+1+readChunk)
 	}
 	buf = append(buf, gifTrailer)
 	if keep := max(int64(cap(buf)), readChunk); keep < g.inflight {
 		g.pool.inflight.Release(g.inflight - keep)
 		g.inflight = keep
 	}
-	return buf, nil
+	return buf
 }
 
 // nextCapacity returns the capacity to grow a full buffer of n bytes to:
@@ -261,32 +255,43 @@ func nextCapacity(n int) int {
 }
 
 // grow returns buf copied into a backing of the given capacity. A backing
-// within sourceRetainBytes is kept for later files if the budget allows;
-// a larger one takes the oversized slot. The decoder is kept either way.
-func (g *Generator) grow(ctx context.Context, buf []byte, capacity int) ([]byte, error) {
-	if capacity > sourceRetainBytes {
-		if err := g.takeOversized(ctx); err != nil {
-			return nil, err
-		}
-	}
+// within sourceRetainBytes is kept for later files if the budget allows.
+func (g *Generator) grow(buf []byte, capacity int) []byte {
 	next := make([]byte, len(buf), capacity)
 	copy(next, buf)
 	if capacity <= sourceRetainBytes && g.pool.retain(int64(capacity-cap(g.source))) {
 		g.source = next
 	}
-	return next, nil
+	return next
 }
 
-// takeOversized takes the pool's oversized slot for the current file.
-func (g *Generator) takeOversized(ctx context.Context) error {
-	if g.oversized {
+// chargeDecode charges the current file's decode, estimated to need need
+// bytes, against the pool's decode budget, waiting until it fits. A decode
+// that fits the retained decode memory is not charged, and one larger than
+// the budget is charged all of it. A file already charged less gives its
+// charge back before waiting, so no Generator waits while holding any.
+func (g *Generator) chargeDecode(ctx context.Context, need int64) error {
+	if need <= decodeRetainBytes {
 		return nil
 	}
-	if err := g.pool.oversized.Acquire(ctx, 1); err != nil {
+	charge := min(need, DecodeBudgetBytes)
+	if charge <= g.decodeCharge {
+		return nil
+	}
+	g.releaseDecode()
+	if err := g.pool.decodes.Acquire(ctx, charge); err != nil {
 		return err
 	}
-	g.oversized = true
+	g.decodeCharge = charge
 	return nil
+}
+
+// releaseDecode gives back the current file's decode charge.
+func (g *Generator) releaseDecode() {
+	if g.decodeCharge > 0 {
+		g.pool.decodes.Release(g.decodeCharge)
+		g.decodeCharge = 0
+	}
 }
 
 // GenerateThumbnailAndHashes decodes the file read by Read, makes the gallery
@@ -337,8 +342,7 @@ func (g *Generator) GenerateThumbnailAndHashes(ctx context.Context, srcW, srcH i
 }
 
 // decodeOther decodes a JPEG or a format registered with the image package.
-// A decode estimated to need more than the retained decode memory takes the
-// oversized slot first.
+// The decode is charged its estimate first.
 func (g *Generator) decodeOther(ctx context.Context, jpegFile bool, srcW, srcH int) (image.Image, error) {
 	estimate, ok := estimateDecodeBytes(srcW, srcH, jpegFile)
 	if !ok {
@@ -355,10 +359,8 @@ func (g *Generator) decodeOther(ctx context.Context, jpegFile bool, srcW, srcH i
 			estimate += coefficients
 		}
 	}
-	if estimate > decodeRetainBytes {
-		if err := g.takeOversized(ctx); err != nil {
-			return nil, err
-		}
+	if err := g.chargeDecode(ctx, estimate); err != nil {
+		return nil, err
 	}
 	return decodeImage(g.data, jpegFile, srcW, srcH)
 }
@@ -396,14 +398,11 @@ func (g *Generator) galleryCanvas(w, h int) *image.RGBA {
 	return &image.RGBA{Pix: pix, Stride: galleryThumbMaxW * 4, Rect: image.Rect(0, 0, w, h)}
 }
 
-// endFile releases the current file's in-flight charge, oversized slot and
+// endFile releases the current file's in-flight and decode charges and its
 // bytes. The decoder is kept for the next file.
 func (g *Generator) endFile() {
 	g.data = nil
-	if g.oversized {
-		g.pool.oversized.Release(1)
-		g.oversized = false
-	}
+	g.releaseDecode()
 	if g.inflight > 0 {
 		g.pool.inflight.Release(g.inflight)
 		g.inflight = 0

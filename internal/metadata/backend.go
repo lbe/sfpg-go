@@ -90,8 +90,9 @@ func detectNative() (path string, version string, ok bool) {
 	return path, version, v >= minNativeVersion
 }
 
-// wasmPoolSize returns the size of the WASM pool.
-func wasmPoolSize() int { return min(4, max(2, runtime.NumCPU()/3)) }
+// poolSize returns the most ExifTool servers, native or WASM, run at once:
+// one per three CPUs, from 2 to 4.
+func poolSize() int { return min(4, max(2, runtime.NumCPU()/3)) }
 
 // newServer starts an ExifTool server of the backend b.
 //

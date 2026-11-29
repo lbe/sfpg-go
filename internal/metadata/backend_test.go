@@ -39,3 +39,22 @@ func TestDetectNative(t *testing.T) {
 		})
 	}
 }
+
+// Both backends run up to poolSize servers at once.
+func TestExtractorRunsPoolSizeServers(t *testing.T) {
+	n := int64(poolSize())
+	for name, b := range map[string]backendChoice{"native": {native: true}, "wasm": {}} {
+		t.Run(name, func(t *testing.T) {
+			e := newExtractor(b)
+			t.Cleanup(func() { _ = e.Close() })
+			if !e.sem.TryAcquire(n) {
+				t.Fatalf("%d extractions cannot run at once", n)
+			}
+			defer e.sem.Release(n)
+			if e.sem.TryAcquire(1) {
+				e.sem.Release(1)
+				t.Errorf("more than %d extractions can run at once", n)
+			}
+		})
+	}
+}

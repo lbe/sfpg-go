@@ -32,8 +32,7 @@ const (
 	retireOutputBytes = 1 << 20
 )
 
-// Extractor runs ExifTool servers: one native server, or a small pool of WASM
-// servers. Servers start on first use and shut down after idleTimeout. It is
+// Extractor runs a small pool of ExifTool servers, native or WASM. Servers start on first use and shut down after idleTimeout. It is
 // safe for concurrent use.
 type Extractor struct {
 	backend backendChoice
@@ -64,10 +63,7 @@ func New() *Extractor {
 
 // newExtractor returns an Extractor that runs the backend b.
 func newExtractor(b backendChoice) *Extractor {
-	slots := int64(1)
-	if !b.native {
-		slots = int64(wasmPoolSize())
-	}
+	slots := int64(poolSize())
 	e := &Extractor{
 		backend: b,
 		sem:     semaphore.NewWeighted(slots),

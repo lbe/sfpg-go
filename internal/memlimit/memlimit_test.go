@@ -10,7 +10,7 @@ import (
 const gib = 1 << 30
 
 func TestCompute(t *testing.T) {
-	need := Need{Workers: 22, ExifToolServers: 4, RetainedBytes: 256 * mib}
+	need := Need{Workers: 22, ExifToolServers: 4, RetainedBytes: 256 * mib, DecodeBytes: 512 * mib}
 	tests := []struct {
 		name        string
 		ram         uint64
@@ -18,10 +18,10 @@ func TestCompute(t *testing.T) {
 		wantWorkers int
 		wantSource  string
 	}{
-		{"fits", 16 * gib, 914 * mib, 22, "computed"},
-		{"workers reduced", 1000 * mib, 641 * mib, 1, "workers_reduced"},
+		{"fits", 16 * gib, 1426 * mib, 22, "computed"},
+		{"workers reduced", 1800 * mib, 1153 * mib, 1, "workers_reduced"},
 		{"capped", 300 * mib, 225 * mib, 1, "capped"},
-		{"RAM unknown", 0, 914 * mib, 22, "computed"},
+		{"RAM unknown", 0, 1426 * mib, 22, "computed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

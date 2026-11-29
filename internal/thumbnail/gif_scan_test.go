@@ -240,8 +240,8 @@ func TestReadKeepsWholeFile(t *testing.T) {
 	}
 }
 
-// A GIF much larger than its first frame is read without the oversized slot,
-// and its in-flight charge drops to the bytes kept.
+// A GIF much larger than its first frame keeps a small buffer, and its
+// in-flight charge drops to the bytes kept.
 func TestReadLargeGIFKeepsLittle(t *testing.T) {
 	data := noiseGIF(t, 120, 320, 240)
 	if len(data) <= sourceRetainBytes {
@@ -253,9 +253,6 @@ func TestReadLargeGIFKeepsLittle(t *testing.T) {
 	kept, err := g.Read(t.Context(), bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if g.oversized {
-		t.Error("the oversized slot was taken")
 	}
 	if cap(kept) > sourceRetainBytes {
 		t.Errorf("kept buffer has capacity %d, want at most %d", cap(kept), sourceRetainBytes)

@@ -37,8 +37,11 @@ func (g *Generator) decodeWuffs(ctx context.Context, format uint32) (img image.I
 	if err != nil {
 		return nil, err
 	}
+	// A decode beyond the retained memory is charged its pixels twice, in the
+	// guest and in Go, plus the format's work buffer and the guest's copy of
+	// the source.
 	if size+galleryCanvasBytes > decodeRetainBytes {
-		if err = g.takeOversized(ctx); err != nil {
+		if err = g.chargeDecode(ctx, 2*int64(size)+int64(meta.WorkbufLen)+int64(len(g.data))); err != nil {
 			return nil, err
 		}
 	}

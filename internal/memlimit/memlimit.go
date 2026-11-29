@@ -20,6 +20,7 @@ type Need struct {
 	Workers         int   // discovery workers
 	ExifToolServers int   // metadata.Extractor.WASMServers()
 	RetainedBytes   int64 // thumbnail.RetainedBytes
+	DecodeBytes     int64 // thumbnail.DecodeBudgetBytes
 }
 
 // Limit is the process memory limit set by Apply.
@@ -74,7 +75,7 @@ func compute(ram uint64, need Need) (int64, int, string) {
 // floorFor estimates the least memory the process needs with the given
 // number of workers.
 func floorFor(workers int, need Need) int64 {
-	return 20*mib + int64(workers)*13*mib + int64(need.ExifToolServers)*64*mib + need.RetainedBytes
+	return 20*mib + int64(workers)*13*mib + int64(need.ExifToolServers)*64*mib + need.RetainedBytes + need.DecodeBytes
 }
 
 // ceilingFor returns 75% of ram, or 0 when ram is unknown.

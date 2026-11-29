@@ -105,6 +105,7 @@ func (m *SubsystemManager) Start(
 		Workers:         maxWorkers,
 		ExifToolServers: wasmServers,
 		RetainedBytes:   thumbnail.RetainedBytes,
+		DecodeBytes:     thumbnail.DecodeBudgetBytes,
 	})
 	maxWorkers = limit.Workers
 	minIdle = min(minIdle, maxWorkers)
