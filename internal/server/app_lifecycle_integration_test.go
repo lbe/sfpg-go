@@ -854,6 +854,15 @@ func TestApp_LoadsETagFromConfig(t *testing.T) {
 	}
 }
 
+// notify records a call on c without blocking. The reclaimer calls FreeMemFunc
+// on every idle tick; a blocking send would stop it once c was full, before
+// it could see the context cancelled.
+func notify(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
 func TestMemoryReclaimer(t *testing.T) {
 	t.Run("triggers when idle", func(t *testing.T) {
 		app := createAppWithPool(t)
@@ -864,7 +873,7 @@ func TestMemoryReclaimer(t *testing.T) {
 			InitialDelay:  10 * time.Millisecond,
 			CheckInterval: 20 * time.Millisecond,
 			IdleThreshold: 50 * time.Millisecond,
-			FreeMemFunc:   func() { called <- struct{}{} },
+			FreeMemFunc:   func() { notify(called) },
 		}
 
 		app.SubsystemManager.pool.AddCompleted()
@@ -896,7 +905,7 @@ func TestMemoryReclaimer(t *testing.T) {
 			InitialDelay:  10 * time.Millisecond,
 			CheckInterval: 20 * time.Millisecond,
 			IdleThreshold: 50 * time.Millisecond,
-			FreeMemFunc:   func() { called <- struct{}{} },
+			FreeMemFunc:   func() { notify(called) },
 		}
 
 		app.SubsystemManager.pool.AddCompleted()
@@ -927,7 +936,7 @@ func TestMemoryReclaimer(t *testing.T) {
 			InitialDelay:  10 * time.Millisecond,
 			CheckInterval: 20 * time.Millisecond,
 			IdleThreshold: 200 * time.Millisecond,
-			FreeMemFunc:   func() { called <- struct{}{} },
+			FreeMemFunc:   func() { notify(called) },
 		}
 
 		app.SubsystemManager.pool.AddCompleted()
