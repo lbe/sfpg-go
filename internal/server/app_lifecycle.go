@@ -195,7 +195,8 @@ func (app *App) memoryReclaimer(cfg MemoryReclaimerConfig) {
 }
 
 // StartCacheBatchLoad attempts to start cache batch load. Returns blocked=true when
-// discovery is active (caller should return 409). Starts the run in a goroutine on success.
+// discovery is active or the app is stopping (caller should return 409). Starts the
+// run in a goroutine on success; Shutdown waits for it.
 func (app *App) StartCacheBatchLoad() (interfaces.StartCacheBatchLoadResult, error) {
 	ctx := app.getCtx()
 
@@ -224,7 +225,17 @@ func (app *App) StartCacheBatchLoad() (interfaces.StartCacheBatchLoadResult, err
 	}
 
 	// Shutdown cancels ctx and waits for the run to return, so the run gives
-	// back its database connection before the pools close.
+	// back its database connection before the pools close. stopMu orders the
+	// registration against that cancel: a request that arrives once the app is
+	// stopping does not start a run.
+	app.RuntimeManager.stopMu.Lock()
+	defer app.RuntimeManager.stopMu.Unlock()
+	if ctx.Err() != nil {
+		return interfaces.StartCacheBatchLoadResult{
+			Blocked: true,
+			Message: "Cache batch load not started: the server is stopping",
+		}, nil
+	}
 	app.RuntimeManager.wg.Go(func() {
 		var err error
 		if app.testSeams.BatchLoadManagerRun != nil {

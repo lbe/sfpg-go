@@ -25,6 +25,7 @@ import (
 	"github.com/lbe/sfpg-go/internal/scheduler"
 	"github.com/lbe/sfpg-go/internal/server/config"
 	"github.com/lbe/sfpg-go/internal/server/database"
+	"github.com/lbe/sfpg-go/internal/server/interfaces"
 )
 
 // --- merged from app_test.go ---
@@ -1004,6 +1005,57 @@ func TestShutdown_WaitsForCacheBatchLoad(t *testing.T) {
 	app.Shutdown()
 	if !returned.Load() {
 		t.Error("Shutdown returned before the cache batch load run returned")
+	}
+}
+
+// TestStartCacheBatchLoad_AfterShutdownDoesNotStart verifies that a request
+// that passes the discovery check while Shutdown runs does not start a cache
+// batch load after Shutdown has stopped waiting for background work.
+func TestStartCacheBatchLoad_AfterShutdownDoesNotStart(t *testing.T) {
+	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
+	app := New(opt, "x.y.z")
+
+	checking := make(chan struct{})
+	release := make(chan struct{})
+	app.testSeams.ModuleStateActive = func() (bool, error) {
+		close(checking)
+		<-release
+		return false, nil
+	}
+	var ran atomic.Bool
+	app.testSeams.BatchLoadManagerRun = func(context.Context) error {
+		ran.Store(true)
+		return nil
+	}
+
+	type startResult struct {
+		res interfaces.StartCacheBatchLoadResult
+		err error
+	}
+	done := make(chan startResult, 1)
+	go func() {
+		res, err := app.StartCacheBatchLoad()
+		done <- startResult{res, err}
+	}()
+	select {
+	case <-checking:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartCacheBatchLoad did not reach the discovery check")
+	}
+
+	app.Shutdown()
+	close(release)
+	got := <-done
+	app.RuntimeManager.wg.Wait() // a run registered after Shutdown would finish here
+
+	if got.err != nil {
+		t.Fatalf("StartCacheBatchLoad: %v", got.err)
+	}
+	if !got.res.Blocked {
+		t.Errorf("Blocked = false, want true once the app is stopping (message %q)", got.res.Message)
+	}
+	if ran.Load() {
+		t.Error("cache batch load ran after Shutdown")
 	}
 }
 
