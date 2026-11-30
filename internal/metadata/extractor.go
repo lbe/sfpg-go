@@ -53,6 +53,7 @@ type Extractor struct {
 
 type idleServer struct {
 	srv   server
+	vol   string // the volume a WASM server mounted; see serverVolume
 	since time.Time
 }
 
@@ -86,20 +87,23 @@ func (e *Extractor) Extract(ctx context.Context, path string) (Info, error) {
 	if err != nil {
 		return Info{}, fmt.Errorf("metadata: %w", err)
 	}
-	operand := path
-	if !e.backend.native {
-		if operand, err = wasmOperand(path); err != nil {
-			return Info{}, err
-		}
-	}
 	if err = e.sem.Acquire(ctx, 1); err != nil {
 		return Info{}, err
 	}
 	defer e.sem.Release(1)
 
-	s, err := e.take()
+	s, vol, err := e.take()
 	if err != nil {
 		return Info{}, err
+	}
+	// A WASM server reads files through the volume it mounted when it
+	// started, so the operand is built for this server.
+	operand := path
+	if !e.backend.native {
+		if operand, err = wasmOperand(path, vol); err != nil {
+			e.put(s, vol, false)
+			return Info{}, err
+		}
 	}
 	var size int64
 	if fi, statErr := os.Stat(path); statErr == nil {
@@ -107,13 +111,13 @@ func (e *Extractor) Extract(ctx context.Context, path string) (Info, error) {
 	}
 	// A command cannot be interrupted once it starts, so check just before.
 	if err = ctx.Err(); err != nil {
-		e.put(s, false)
+		e.put(s, vol, false)
 		return Info{}, err
 	}
 	out, err := s.Command(append(args(), operand)...)
 	// A server whose command failed may be broken; the next file gets a new one.
 	large := size >= retireFileBytes || len(out) >= retireOutputBytes
-	e.put(s, err != nil || (!e.backend.native && large))
+	e.put(s, vol, err != nil || (!e.backend.native && large))
 	if err != nil {
 		return Info{}, fmt.Errorf("metadata: exiftool: %w", err)
 	}
@@ -132,43 +136,50 @@ func args() []string {
 		"--ThumbnailImage", "--PreviewImage", "--PhotoshopThumbnail", "--JpgFromRaw", "--OtherImage"}
 }
 
-// take returns an idle server or starts one. The caller holds a slot.
+// take returns an idle server or starts one, with the volume a WASM server
+// mounted ("" for the native ExifTool). The caller holds a slot.
 //
 //nolint:ireturn // R8: the server interface has two production implementations.
-func (e *Extractor) take() (server, error) {
+func (e *Extractor) take() (server, string, error) {
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
-		return nil, ErrClosed
+		return nil, "", ErrClosed
 	}
 	if n := len(e.idle); n > 0 {
-		s := e.idle[n-1].srv
+		s, vol := e.idle[n-1].srv, e.idle[n-1].vol
 		e.idle[n-1] = idleServer{}
 		e.idle = e.idle[:n-1]
 		e.mu.Unlock()
-		return s, nil
+		return s, vol, nil
 	}
 	e.mu.Unlock()
 
+	// A WASM server mounts the volume of the working directory as it starts.
+	var vol string
+	if !e.backend.native {
+		vol = serverVolume()
+	}
 	s, err := newServer(e.backend)
 	if err != nil {
-		return nil, fmt.Errorf("metadata: start exiftool: %w", err)
+		return nil, "", fmt.Errorf("metadata: start exiftool: %w", err)
 	}
 	if _, err = s.Command("-ver"); err != nil {
 		shutdown(s)
-		return nil, fmt.Errorf("metadata: start exiftool: %w", err)
+		return nil, "", fmt.Errorf("metadata: start exiftool: %w", err)
 	}
-	return s, nil
+	return s, vol, nil
 }
 
 // put returns a server to the idle list, or shuts it down if retire is set.
-func (e *Extractor) put(s server, retire bool) {
+// vol is the volume take returned with it.
+func (e *Extractor) put(s server, vol string, retire bool) {
 	if retire {
 		shutdown(s)
 		return
 	}
 	e.mu.Lock()
-	e.idle = append(e.idle, idleServer{srv: s, since: time.Now()})
+	e.idle = append(e.idle, idleServer{srv: s, vol: vol, since: time.Now()})
 	e.mu.Unlock()
 }
 

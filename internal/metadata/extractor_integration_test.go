@@ -61,6 +61,7 @@ func newJPEG(t *testing.T) string {
 // example "-EXIF:Make=Canon".
 func writeTags(t *testing.T, b backendChoice, path string, tags ...string) {
 	t.Helper()
+	vol := serverVolume()
 	s, err := newServer(b)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +69,7 @@ func writeTags(t *testing.T, b backendChoice, path string, tags ...string) {
 	defer s.Shutdown()
 	operand := path
 	if !b.native {
-		if operand, err = wasmOperand(path); err != nil {
+		if operand, err = wasmOperand(path, vol); err != nil {
 			t.Fatal(err)
 		}
 	}
