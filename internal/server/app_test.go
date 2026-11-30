@@ -1059,6 +1059,30 @@ func TestStartCacheBatchLoad_AfterShutdownDoesNotStart(t *testing.T) {
 	}
 }
 
+// TestStartCacheBatchLoad_DiscoveryCheckCanceledByShutdown verifies that a
+// discovery check that fails because the app is stopping reports the stop
+// (Blocked, answered with 409) rather than an error (answered with 500).
+func TestStartCacheBatchLoad_DiscoveryCheckCanceledByShutdown(t *testing.T) {
+	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
+	app := New(opt, "x.y.z")
+	app.testSeams.ModuleStateActive = func() (bool, error) {
+		return false, fmt.Errorf("is discovery active: %w", context.Canceled)
+	}
+	app.testSeams.BatchLoadManagerRun = func(context.Context) error {
+		t.Error("cache batch load ran after Shutdown")
+		return nil
+	}
+	app.Shutdown()
+
+	res, err := app.StartCacheBatchLoad()
+	if err != nil {
+		t.Fatalf("StartCacheBatchLoad: %v, want no error once the app is stopping", err)
+	}
+	if !res.Blocked {
+		t.Errorf("Blocked = false, want true once the app is stopping (message %q)", res.Message)
+	}
+}
+
 func TestStartCacheBatchLoad_ModuleStateError(t *testing.T) {
 	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
 	app := New(opt, "x.y.z")

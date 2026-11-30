@@ -194,6 +194,15 @@ func (app *App) memoryReclaimer(cfg MemoryReclaimerConfig) {
 	}
 }
 
+// stoppingCacheBatchLoad is the result of StartCacheBatchLoad once the app is
+// stopping.
+func stoppingCacheBatchLoad() interfaces.StartCacheBatchLoadResult {
+	return interfaces.StartCacheBatchLoadResult{
+		Blocked: true,
+		Message: "Cache batch load not started: the server is stopping",
+	}
+}
+
 // StartCacheBatchLoad attempts to start cache batch load. Returns blocked=true when
 // discovery is active or the app is stopping (caller should return 409). Starts the
 // run in a goroutine on success; Shutdown waits for it.
@@ -208,6 +217,10 @@ func (app *App) StartCacheBatchLoad() (interfaces.StartCacheBatchLoadResult, err
 		active, err = app.SubsystemManager.moduleStateService.IsActive(ctx, "discovery")
 	}
 	if err != nil {
+		// Shutdown cancels ctx, which can fail the query; report the stop.
+		if ctx.Err() != nil {
+			return stoppingCacheBatchLoad(), nil
+		}
 		return interfaces.StartCacheBatchLoadResult{}, err
 	}
 	if active {
@@ -231,10 +244,7 @@ func (app *App) StartCacheBatchLoad() (interfaces.StartCacheBatchLoadResult, err
 	app.RuntimeManager.stopMu.Lock()
 	defer app.RuntimeManager.stopMu.Unlock()
 	if ctx.Err() != nil {
-		return interfaces.StartCacheBatchLoadResult{
-			Blocked: true,
-			Message: "Cache batch load not started: the server is stopping",
-		}, nil
+		return stoppingCacheBatchLoad(), nil
 	}
 	app.RuntimeManager.wg.Go(func() {
 		var err error
