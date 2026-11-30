@@ -62,11 +62,13 @@ func createSimpleTestDirStructure(t *testing.T, root string, filesToCreate map[s
 }
 
 // createComplexTestDirStructure sets up a temporary directory with a predefined
-// file and directory structure, including symlinks and a deliberately
-// unreadable directory to test error handling. It returns the list of
-// expected file paths that the walker should find, excluding those in the
-// unreadable directory, and a cleanup function.
-func createComplexTestDirStructure(t *testing.T, root string) ([]string, func()) {
+// file and directory structure and a deliberately unreadable directory to test
+// error handling. With withLinks, rootDir also links to dir3 and dir4 outside
+// it and back to its own dir1; without, the files in dir3 and dir4 are out of
+// the walk's reach. It returns the list of expected file paths that the walker
+// should find, excluding those in the unreadable directory, and a cleanup
+// function.
+func createComplexTestDirStructure(t *testing.T, root string, withLinks bool) ([]string, func()) {
 	// 1. Create all directories
 	mustMkdir(t, root, "dir3")
 	mustMkdir(t, root, "dir4")
@@ -97,8 +99,12 @@ func createComplexTestDirStructure(t *testing.T, root string) ([]string, func())
 	// with the paths as they should be seen from the walk root.
 	for realDir, files := range filesToCreate {
 		reportedDir := realDirToReportedDir[realDir]
+		reachable := withLinks || strings.HasPrefix(realDir, "rootDir/")
 		for _, file := range files {
 			mustWriteFile(t, root, file, realDir)
+			if !reachable {
+				continue
+			}
 			// Do not add files from the unreadable directory to the expected list
 			// when we intend to make it unreadable. Where permissions are not
 			// enforced the directory stays readable, so include those files.
@@ -112,9 +118,11 @@ func createComplexTestDirStructure(t *testing.T, root string) ([]string, func())
 	mustWriteFile(t, root, "file1.txt", "")
 
 	// 3. Create all symlinks
-	mustSymlink(t, root, "../dir3", "rootDir/alinkdir")
-	mustSymlink(t, root, "../dir4", "rootDir/alinkdir2")
-	mustSymlink(t, root, "../../dir1", "rootDir/dir1/dir1a/alinkdir_dup")
+	if withLinks {
+		mustSymlink(t, root, "../dir3", "rootDir/alinkdir")
+		mustSymlink(t, root, "../dir4", "rootDir/alinkdir2")
+		mustSymlink(t, root, "../../dir1", "rootDir/dir1/dir1a/alinkdir_dup")
+	}
 
 	// 4. Change permissions on a directory to make its content unaccessible.
 	unreadableDir := filepath.Join(root, "rootDir", "dir2", "dir2a")
@@ -556,18 +564,29 @@ func TestFileInfoForDirEntry(t *testing.T) {
 
 // TestParallelWalk verifies the functionality of the ParallelWalk method,
 // including parallel traversal, symlink handling, loop detection, and
-// error reporting for unreadable directories.
+// error reporting for unreadable directories. The plain tree runs everywhere;
+// the symlink case skips where the user cannot create symlinks.
 func TestParallelWalk(t *testing.T) {
-	d := t.TempDir() // Create a temporary directory for the test.
+	for _, tc := range []struct {
+		name      string
+		withLinks bool
+	}{
+		{"plain", false},
+		{"symlinks", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir() // Create a temporary directory for the test.
 
-	expectedFiles, cleanup := createComplexTestDirStructure(t, d)
+			expectedFiles, cleanup := createComplexTestDirStructure(t, d, tc.withLinks)
 
-	expectedErrors := 0
-	if permissionsEnforced() {
-		expectedErrors = 1 // Expect error from the unreadable directory
+			expectedErrors := 0
+			if permissionsEnforced() {
+				expectedErrors = 1 // Expect error from the unreadable directory
+			}
+
+			testWalkWithOptions(t, d, nil, expectedFiles, expectedErrors, cleanup)
+		})
 	}
-
-	testWalkWithOptions(t, d, nil, expectedFiles, expectedErrors, cleanup)
 }
 
 // permissionsEnforced reports whether chmod can make a directory unreadable to
