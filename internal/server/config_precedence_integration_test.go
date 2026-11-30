@@ -295,6 +295,7 @@ func TestAppConfigPrecedence_DBOverridesDefaults(t *testing.T) {
 	app := New(getopt.Opt{}, "x.y.z")
 	app.setRootDir(&tempDir)
 	app.setDB()
+	t.Cleanup(app.closeDatabasePools)
 
 	// Set a value in database
 	cpcRw, err := app.dbRwPool.Get()
@@ -333,6 +334,7 @@ func TestAppConfigAppliesToFields(t *testing.T) {
 	app := New(getopt.Opt{}, "x.y.z")
 	app.setRootDir(&tempDir)
 	app.setDB()
+	t.Cleanup(app.closeDatabasePools)
 
 	// Set config values
 	app.ConfigManager.Config = config.DefaultConfig()

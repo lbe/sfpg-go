@@ -961,7 +961,7 @@ func TestUpsertPathChain_FolderMtime(t *testing.T) {
 	}
 
 	// Get the intermediate folder by its path and verify mtime was stored
-	subFolder, err := q.GetFolderByPath(ctx, filepath.Dir(normalizedPath))
+	subFolder, err := q.GetFolderByPath(ctx, filepath.ToSlash(filepath.Dir(normalizedPath)))
 	if err != nil {
 		t.Fatalf("failed to get intermediate folder: %v", err)
 	}

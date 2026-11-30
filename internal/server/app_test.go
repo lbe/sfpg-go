@@ -975,6 +975,38 @@ func TestStartCacheBatchLoad_AllowedWhenIdle(t *testing.T) {
 	}
 }
 
+// TestShutdown_WaitsForCacheBatchLoad verifies that Shutdown cancels a running
+// cache batch load and waits for it to return. A run that outlived Shutdown
+// held a database connection after the pools closed, and on Windows the
+// database files stayed locked.
+func TestShutdown_WaitsForCacheBatchLoad(t *testing.T) {
+	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
+	app := New(opt, "x.y.z")
+	app.testSeams.ModuleStateActive = func() (bool, error) { return false, nil }
+
+	started := make(chan struct{})
+	var returned atomic.Bool
+	app.testSeams.BatchLoadManagerRun = func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		returned.Store(true)
+		return ctx.Err()
+	}
+	if _, err := app.StartCacheBatchLoad(); err != nil {
+		t.Fatalf("StartCacheBatchLoad: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("batch load run was not invoked")
+	}
+
+	app.Shutdown()
+	if !returned.Load() {
+		t.Error("Shutdown returned before the cache batch load run returned")
+	}
+}
+
 func TestStartCacheBatchLoad_ModuleStateError(t *testing.T) {
 	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
 	app := New(opt, "x.y.z")
@@ -1016,19 +1048,22 @@ func TestApp_Run_ServeErrorPanics(t *testing.T) {
 	failOnExec(t, app)
 	defer app.Shutdown()
 
+	// Run reads and writes the database before it reaches Serve, so the test
+	// uses real pools.
 	app.setRootDir(&tempDir)
-	app.dbInitializer = &fakeDatabaseInitializer{
-		setupPaths: database.DatabasePaths{Main: filepath.Join(tempDir, "DB", "sfpg.db")},
-		setupRw:    newFakePool(8, 1),
-		setupRo:    newFakePool(8, 1),
-	}
+	serveCalled := false
 	app.testSeams.Serve = func(http.Handler, string) error {
+		serveCalled = true
 		return fmt.Errorf("serve failed")
 	}
 
 	defer func() {
-		if r := recover(); r == nil {
+		r := recover()
+		if r == nil {
 			t.Fatal("expected panic when Serve fails")
+		}
+		if !serveCalled || r != "main" {
+			t.Fatalf("panic %v (Serve called: %v), want %q from the failed Serve", r, serveCalled, "main")
 		}
 	}()
 	defer app.Shutdown()

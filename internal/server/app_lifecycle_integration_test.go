@@ -984,6 +984,7 @@ func TestApp_setDB_RebuildsHandlersWhenAlreadyBuilt(t *testing.T) {
 		}
 	}
 
+	app.closeDatabasePools() // setDB opens new pools in their place
 	app.setDB()
 
 	if app.HandlerManager.authHandlers == nil {
@@ -1040,6 +1041,7 @@ func TestApp_setDB_RebuildHandlersError(t *testing.T) {
 		}
 	}()
 
+	app.closeDatabasePools() // setDB opens new pools in their place
 	app.setDB()
 }
 

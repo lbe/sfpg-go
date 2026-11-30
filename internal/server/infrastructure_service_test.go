@@ -81,7 +81,7 @@ func TestInfrastructureService_SetupDB_NilConfig(t *testing.T) {
 		infra.SetupDB(context.Background(), nil)
 	})
 
-	wantDiscovery := "/tmp/fake/discovery-dque"
+	wantDiscovery := filepath.FromSlash("/tmp/fake/discovery-dque")
 	if infra.discoveryDQueDirPath != wantDiscovery {
 		t.Fatalf("discoveryDQueDirPath = %q, want %q", infra.discoveryDQueDirPath, wantDiscovery)
 	}

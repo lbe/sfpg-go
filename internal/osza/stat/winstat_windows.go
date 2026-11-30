@@ -3,6 +3,7 @@
 package stat
 
 import (
+	"errors"
 	"io/fs"
 	"syscall"
 	"time"
@@ -69,7 +70,7 @@ func statMetaFromHandle(h syscall.Handle, namep *uint16, dest *FileMeta) error {
 		return nil
 	}
 	var d syscall.ByHandleFileInformation
-	if err := syscall.GetFileInformationByHandle(h, &d); err != nil {
+	if err = syscall.GetFileInformationByHandle(h, &d); err != nil {
 		return err
 	}
 	var tag uint32
@@ -97,7 +98,7 @@ func platformStat(pathBuf []byte, pathLen int, dest *FileMeta, followSurrogates 
 
 	var fa syscall.Win32FileAttributeData
 	err = syscall.GetFileAttributesEx(namep, syscall.GetFileExInfoStandard, (*byte)(unsafe.Pointer(&fa)))
-	if err != nil && mapWinErr(err) == fs.ErrNotExist {
+	if err != nil && errors.Is(mapWinErr(err), fs.ErrNotExist) {
 		return fs.ErrNotExist
 	}
 	if err == nil && fa.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
@@ -106,7 +107,7 @@ func platformStat(pathBuf []byte, pathLen int, dest *FileMeta, followSurrogates 
 		return nil
 	}
 
-	if err == errorSharingViolation {
+	if errors.Is(err, errorSharingViolation) {
 		var fd syscall.Win32finddata
 		sh, ferr := syscall.FindFirstFile(namep, &fd)
 		if ferr != nil {
@@ -122,25 +123,32 @@ func platformStat(pathBuf []byte, pathLen int, dest *FileMeta, followSurrogates 
 
 	flags := uint32(syscall.FILE_FLAG_BACKUP_SEMANTICS | syscall.FILE_FLAG_OPEN_REPARSE_POINT)
 	h, err := syscall.CreateFile(namep, 0, 0, nil, syscall.OPEN_EXISTING, flags, 0)
-	if err == syscall.Errno(87) { // ERROR_INVALID_PARAMETER
+	if errors.Is(err, syscall.Errno(87)) { // ERROR_INVALID_PARAMETER
 		h, err = syscall.CreateFile(namep, syscall.GENERIC_READ, 0, nil, syscall.OPEN_EXISTING, flags, 0)
 	}
 	if err != nil {
 		return err
 	}
-	if err := statMetaFromHandle(h, namep, dest); err != nil {
-		syscall.CloseHandle(h)
+	if err = statMetaFromHandleAndClose(h, namep, dest); err != nil {
 		return err
 	}
-	syscall.CloseHandle(h)
 
 	if followSurrogates && isReparseTagNameSurrogate(dest.attr.FileAttributes, dest.reparseTag) {
 		h, err = syscall.CreateFile(namep, 0, 0, nil, syscall.OPEN_EXISTING, uint32(syscall.FILE_FLAG_BACKUP_SEMANTICS), 0)
 		if err != nil {
 			return err
 		}
-		defer syscall.CloseHandle(h)
-		return statMetaFromHandle(h, namep, dest)
+		return statMetaFromHandleAndClose(h, namep, dest)
 	}
 	return nil
+}
+
+// statMetaFromHandleAndClose fills dest from h and closes h. A close error is
+// returned only when filling dest succeeded.
+func statMetaFromHandleAndClose(h syscall.Handle, namep *uint16, dest *FileMeta) error {
+	err := statMetaFromHandle(h, namep, dest)
+	if closeErr := syscall.CloseHandle(h); err == nil {
+		err = closeErr
+	}
+	return err
 }

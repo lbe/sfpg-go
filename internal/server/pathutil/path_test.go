@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/lbe/sfpg-go/internal/testutil"
 )
 
 func TestRemoveImagesDirPrefix(t *testing.T) {
@@ -19,6 +21,8 @@ func TestRemoveImagesDirPrefix(t *testing.T) {
 		want          string
 		wantErr       bool
 		errContains   string
+		// winWant, when set, is the result on Windows, where '\' is a separator.
+		winWant string
 	}{
 		{
 			name:          "removes prefix correctly",
@@ -40,6 +44,7 @@ func TestRemoveImagesDirPrefix(t *testing.T) {
 			path:          `\var\images\file.jpg`,
 			want:          `\var\images\file.jpg`, // Unix: backslashes not converted by filepath.ToSlash
 			wantErr:       false,
+			winWant:       "file.jpg",
 		},
 		{
 			name:          "empty normalized dir returns original",
@@ -83,6 +88,7 @@ func TestRemoveImagesDirPrefix(t *testing.T) {
 			path:          `C:\Images\folder\file.jpg`,
 			want:          `C:\Images\folder\file.jpg`, // Unix: backslashes not converted
 			wantErr:       false,
+			winWant:       "folder/file.jpg",
 		},
 		{
 			name:          "mixed slashes in path",
@@ -91,6 +97,7 @@ func TestRemoveImagesDirPrefix(t *testing.T) {
 			want:          "",
 			wantErr:       true,
 			errContains:   "outside images directory",
+			winWant:       "folder/subfolder/file.jpg",
 		},
 		{
 			name:          "file with same name as directory",
@@ -154,6 +161,9 @@ func TestRemoveImagesDirPrefix(t *testing.T) {
 	}
 
 	for _, tt := range tests {
+		if runtime.GOOS == "windows" && tt.winWant != "" {
+			tt.want, tt.wantErr = tt.winWant, false
+		}
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := RemoveImagesDirPrefix(tt.normalizedDir, tt.path)
 			if tt.wantErr {
@@ -341,10 +351,6 @@ func TestSafeImagePath(t *testing.T) {
 }
 
 func TestSafeImagePath_SymlinkEscape_IsAllowed(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink test not supported on Windows")
-	}
-
 	// Symlinks inside the images directory that point outside (e.g., to external
 	// storage mounts) are intentionally allowed — the admin controls the images
 	// directory. SafeImagePath does not resolve symlinks; it only checks for
@@ -367,9 +373,7 @@ func TestSafeImagePath_SymlinkEscape_IsAllowed(t *testing.T) {
 
 	// Create a symlink inside images dir that points to the external dir
 	linkPath := filepath.Join(imagesDir, "storage")
-	if err := os.Symlink(externalDir, linkPath); err != nil {
-		t.Fatalf("failed to create symlink: %v", err)
-	}
+	testutil.Symlink(t, externalDir, linkPath)
 
 	// Access the file via the symlink — SafeImagePath checks prefix on the
 	// unresolved path (images/storage/photo.jpg), which still starts with

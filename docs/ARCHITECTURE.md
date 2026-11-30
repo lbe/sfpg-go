@@ -1440,7 +1440,7 @@ Result:         "/var/lib/sfpg/images/gallery/vacation/photo.jpg"
 
 **Solution 3: Path Validation**
 
-Serving and discovery use `pathutil.SafeImagePath` (absolute join + prefix check) so `../` cannot escape `image_directory`. Import/discovery paths are normalized with `pathutil.RemoveImagesDirPrefix` (reject `..` segments and absolute paths outside the images root).
+Serving and discovery use `pathutil.SafeImagePath` (absolute join + prefix check) so `../` cannot escape `image_directory`. Import/discovery paths are normalized with `pathutil.RemoveImagesDirPrefix` (reject `..` segments and absolute paths outside the images root). A path that starts with `/` counts as absolute on every OS, including Windows, where it has no drive letter.
 
 ```go
 // SafeImagePath — used before opening files for serve/thumbnail
@@ -1777,8 +1777,8 @@ pool.Put(cpc)
 
 - Separate read/write pools
 - WAL mode enabled
-- Connection validation
-- Graceful shutdown
+- Connection validation: `Get` pings a connection that has been idle longer than `Config.HealthCheckThreshold`. Zero selects the 30 s default, and a negative value pings on every `Get`.
+- Graceful shutdown: `Close` closes its idle `CpConn`s, which finalizes their prepared statements, before it drops `sql.DB`'s idle driver connections. SQLite cannot close a connection that has unfinalized statements, and on Windows the database files stay locked until it does. For the same reason, `gallerydb.PrepareCustomQueries` closes the statements it already prepared when a later one fails.
 
 **Memory test database mode (`dbconnpool.Config.TestUseMemDB`):** Package tests opt in via `TestMain` (see `internal/server/config/testdb_test.go`): set `TestUseMemDB: true` on the `dbconnpool.Config` and call `NewDbSQLConnPool` with an **empty** DSN to select memory mode. A non-empty DSN selects normal file-backed mode even when the flag is true. Each schema key owns one shared `internal/testdb.MemoryDatabases` lease: construction materializes main immediately and reserves its fresh thumbs peer, while `ThumbsURI` materializes thumbs once on first use. Callers use only the `MainURI`/`ThumbsURI` URIs and never assemble SQLite URIs themselves. Main and thumbs live as separate named, memory-resident `memdb` VFS images, each restored from a process-local seed with SQLite's backup/restore API; each pool connection attaches the thumbs image per connection. RW and RO pools use distinct `*sql.DB` handles over the same image, and RO handles use SQLite read-only mode. The slot keeps shared-pool ownership and calls `Close` only on final release; there is no live disk copy and no repository-local fixture. File-backed test copies use `gallerytest.CopyMainTestDatabaseTo` / `CopyThumbsTestDatabaseTo`, which copy from a short-lived memory pair.
 
@@ -1790,6 +1790,7 @@ pool.Put(cpc)
 
 - **Pool:** `New` returns an `Extractor` that runs up to one ExifTool server per three CPUs at once, from 2 to 4, native or WASM. Each native server is its own `exiftool` process. `e.WASMServers()` returns that count for WASM and 0 for the native ExifTool. Servers start on first use. A background goroutine shuts down servers idle for 30 s or more, checked every 30 s; `Close` stops it and waits. The caller that calls `New` owns the `Extractor` and closes it. `files.NewFileProcessor` takes one and does not close it.
 - **Command:** `Extract(ctx, path)` runs one ExifTool command on the file path with JSON output, group names, numeric values, every tag, and the raw XMP packet. It excludes five embedded-image tags (`ThumbnailImage`, `PreviewImage`, `PhotoshopThumbnail`, `JpgFromRaw`, `OtherImage`).
+- **Windows paths:** on Windows, go-exiftool-wasm v0.7.1 mounts the volume of the working directory at the WASM guest's `/`, and the guest rejects `:` and `\`. `Extract` therefore passes the WASM ExifTool the absolute file path without its volume, with `/` separators, so `C:\Photos\a.jpg` becomes `/Photos/a.jpg` (`wasmOperand` in `operand_windows.go`). A file on another volume fails with an error that suggests installing the native `exiftool`. The native ExifTool takes the absolute path on every OS.
 - **Retirement:** a server is shut down instead of reused after a command error. A WASM server is also shut down after a file of 16 MiB or more, or a result of 1 MiB or more, because its memory grows to the largest input and never shrinks. A native server's memory is in its own process, so it is kept.
 - **Result:** `Info` holds `Exif`, `IPTC` (including keywords), and `XMP` (the raw packet and GPS strings). `files.processFileContents` calls `Extract`; `database.Writer` replaces the stored EXIF, IPTC, and XMP rows of a file from the result (`writeMetadata`).
 - **Errors:** an error reported by ExifTool for the file is returned, and the file is recorded in `invalid_files` with reason `exif`. `ErrClosed` is returned after `Close`.
@@ -1858,11 +1859,14 @@ n, err := osza.ReadDir(dirPath, dirLen, entries, nameBuf, scratch, joinBuf)
 **Purpose:** Common test helpers
 
 ```go
-testutil.Equals(t, want, got)
-testutil.Contains(t, haystack, needle)
-testutil.Panics(t, func() { ... })
-testutil.HTMLContains(t, html, selector)
+doc, err := testutil.ParseHTML(resp.Body)
+tag, err := testutil.FirstLiteralDocumentShellTag(body) // layout partials, before ParseHTML
+n := testutil.FindElementByID(doc, "gallery")
+v := testutil.GetAttr(n, "hx-get")
+testutil.Symlink(t, target, link) // skips where the user cannot create symlinks
 ```
+
+The HTML helpers (`FindElement`, `FindElementByID`, `FindElementByClass`, `FindElementByTag`, `FindAllElements`, `GetAttr`, `GetTextContent`, `IsDescendant`) assert response structure; see the [HTML testing methodology](../references/methodology-html-content-test-writing.md). `Symlink` skips the test on Windows when the user has neither Developer Mode nor an elevated process, and fails it on any other error.
 
 #### 11.2.2 gen-test-files
 

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -177,10 +178,7 @@ func TestApplyYAMLValues_UnknownKey(t *testing.T) {
 }
 
 func TestLoadFromYAML(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	configDir := filepath.Join(home, ".config", "sfpg")
+	configDir := isolateConfigDir(t)
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatalf("failed to create config dir: %v", err)
 	}
@@ -209,10 +207,7 @@ func TestLoadFromYAML(t *testing.T) {
 
 func TestLoad(t *testing.T) {
 	rootDir := t.TempDir()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	configDir := filepath.Join(home, ".config", "sfpg")
+	configDir := isolateConfigDir(t)
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatalf("failed to create config dir: %v", err)
 	}
@@ -282,10 +277,7 @@ func TestLoad_PreservesDQueMaxDiskBytesZero(t *testing.T) {
 }
 
 func TestLoadFromYAML_InvalidConfigFile(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	configDir := filepath.Join(home, ".config", "sfpg")
+	configDir := isolateConfigDir(t)
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatalf("failed to create config dir: %v", err)
 	}
@@ -321,10 +313,7 @@ func TestInvalidYAMLCacheMaxTimeCausesApplyErrorButLoadFromYAMLLogsAndContinues(
 	}
 
 	// LoadFromYAML must log a warning and continue, leaving the default value untouched.
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	configDir := filepath.Join(home, ".config", "sfpg")
+	configDir := isolateConfigDir(t)
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatalf("failed to create config dir: %v", err)
 	}
@@ -483,4 +472,18 @@ func TestConfigExport_AllSettings(t *testing.T) {
 			t.Errorf("YAML should contain %q", substr)
 		}
 	}
+}
+
+// isolateConfigDir points HOME and APPDATA at a new temporary directory and
+// returns the sfpg config directory under it. getopt.FindConfigFiles reads
+// that directory from HOME on Unix and from APPDATA on Windows.
+func isolateConfigDir(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("APPDATA", home)
+	if runtime.GOOS == "windows" {
+		return filepath.Join(home, "sfpg")
+	}
+	return filepath.Join(home, ".config", "sfpg")
 }

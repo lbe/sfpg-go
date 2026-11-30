@@ -49,6 +49,7 @@ func TestLoadConfig_CompleteStateAfterFreshDatabase(t *testing.T) {
 	app.SetConfig(config.DefaultConfig())
 
 	app.setDB()
+	t.Cleanup(app.closeDatabasePools)
 	app.setConfigDefaults()
 
 	// Action: Load config from fresh database
@@ -697,6 +698,7 @@ func TestIntegration_DBConfig_HTTPCacheDisableActuallyDisablesCaching(t *testing
 	app := New(getopt.Opt{}, "x.y.z")
 	app.setRootDir(&tempDir)
 	app.setDB()
+	t.Cleanup(app.closeDatabasePools)
 
 	// Load config from database (this is where enable_http_cache=false should be picked up)
 	app.ConfigManager.Config = config.DefaultConfig()

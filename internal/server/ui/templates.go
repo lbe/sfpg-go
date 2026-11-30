@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
-	"path/filepath"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -116,10 +116,11 @@ func cacheBatchLoadDonePercent(cbl metrics.CacheBatchLoadMetrics, gs any) int {
 	return pct
 }
 
-// basenameWithoutExt extracts the filename from a path and removes its extension.
+// basenameWithoutExt extracts the filename from a slash-separated gallery path
+// and removes its extension.
 func basenameWithoutExt(fullPath string) string {
-	fileNameWithExt := filepath.Base(fullPath)
-	ext := filepath.Ext(fileNameWithExt)
+	fileNameWithExt := path.Base(fullPath)
+	ext := path.Ext(fileNameWithExt)
 	if ext == "" {
 		return fileNameWithExt
 	}
@@ -147,7 +148,7 @@ func ParseTemplates(templateFS fs.FS) (err error) {
 	}()
 
 	funcMap = template.FuncMap{
-		"basename":           filepath.Base,
+		"basename":           path.Base,
 		"basenameWithoutExt": basenameWithoutExt,
 		"plus": func(a, b int) int {
 			return a + b

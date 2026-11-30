@@ -223,7 +223,9 @@ func (app *App) StartCacheBatchLoad() (interfaces.StartCacheBatchLoadResult, err
 		}, nil
 	}
 
-	go func() {
+	// Shutdown cancels ctx and waits for the run to return, so the run gives
+	// back its database connection before the pools close.
+	app.RuntimeManager.wg.Go(func() {
 		var err error
 		if app.testSeams.BatchLoadManagerRun != nil {
 			err = app.testSeams.BatchLoadManagerRun(ctx)
@@ -233,7 +235,7 @@ func (app *App) StartCacheBatchLoad() (interfaces.StartCacheBatchLoadResult, err
 		if err != nil && !errors.Is(err, context.Canceled) {
 			slog.Warn("cache batch load run failed", "err", err)
 		}
-	}()
+	})
 
 	return interfaces.StartCacheBatchLoadResult{
 		Blocked: false,

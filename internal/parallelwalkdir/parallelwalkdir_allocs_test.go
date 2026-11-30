@@ -7,8 +7,20 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"testing"
 )
+
+// gcOff turns the garbage collector off until the test ends. The tests below
+// compare the allocations of two walks. A GC cycle empties every sync.Pool,
+// including PathPool, so a cycle that lands in one measurement and not the
+// other makes that walk allocate new buffers. On Windows this made one walk
+// count one or two allocations more than the other.
+func gcOff(t *testing.T) {
+	t.Helper()
+	old := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(old) })
+}
 
 // TestParallelWalk_ReportedPathAllocs checks that a no-match basename include does not
 // increase per-walk allocations versus an empty directory (baseline walk overhead only).
@@ -32,6 +44,7 @@ func TestParallelWalk_ReportedPathAllocs(t *testing.T) {
 		}
 	}
 
+	gcOff(t)
 	for range 10 {
 		drainWalk(emptyDir)
 		drainWalk(tree)
@@ -78,6 +91,7 @@ func TestParallelWalk_ReturnedPathsAreReused(t *testing.T) {
 		}
 	}
 
+	gcOff(t)
 	for range 10 {
 		drainWalk(few)
 		drainWalk(many)

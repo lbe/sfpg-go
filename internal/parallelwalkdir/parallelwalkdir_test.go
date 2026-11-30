@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lbe/sfpg-go/internal/osza"
+	"github.com/lbe/sfpg-go/internal/testutil"
 )
 
 type fakeFileInfo struct {
@@ -76,23 +77,12 @@ func createComplexTestDirStructure(t *testing.T, root string) ([]string, func())
 	var expectedFiles []string
 	// realDirToReportedDir maps the actual location of files to the path
 	// the walker should report, accounting for symlinks.
-	var realDirToReportedDir map[string]string
-	if runtime.GOOS == "windows" {
-		realDirToReportedDir = map[string]string{
-			"dir3":               "dir3",
-			"dir4":               "dir4",
-			"rootDir/dir1":       "rootDir/dir1",
-			"rootDir/dir2":       "rootDir/dir2",
-			"rootDir/dir2/dir2a": "rootDir/dir2/dir2a",
-		}
-	} else {
-		realDirToReportedDir = map[string]string{
-			"dir3":               "rootDir/alinkdir",
-			"dir4":               "rootDir/alinkdir2",
-			"rootDir/dir1":       "rootDir/dir1",
-			"rootDir/dir2":       "rootDir/dir2",
-			"rootDir/dir2/dir2a": "rootDir/dir2/dir2a",
-		}
+	realDirToReportedDir := map[string]string{
+		"dir3":               "rootDir/alinkdir",
+		"dir4":               "rootDir/alinkdir2",
+		"rootDir/dir1":       "rootDir/dir1",
+		"rootDir/dir2":       "rootDir/dir2",
+		"rootDir/dir2/dir2a": "rootDir/dir2/dir2a",
 	}
 
 	filesToCreate := map[string][]string{
@@ -200,15 +190,11 @@ func mustReadDir(t *testing.T, dir string) []os.DirEntry {
 	return entries
 }
 
-// Helper to create symlinks, failing the test on error
+// mustSymlink creates root/linkPath as a symlink to target. It skips the test
+// when the user cannot create symlinks; see testutil.Symlink.
 func mustSymlink(t *testing.T, root string, target, linkPath string) {
-	if runtime.GOOS == "windows" {
-		t.Logf("Skipping symlink creation on Windows: %s -> %s", linkPath, target)
-		return
-	}
-	if err := os.Symlink(target, filepath.Join(root, linkPath)); err != nil {
-		t.Fatalf("Failed to create symlink %s -> %s: %v", linkPath, target, err)
-	}
+	t.Helper()
+	testutil.Symlink(t, target, filepath.Join(root, linkPath))
 }
 
 // overrideHook replaces the value at target with replacement and returns a
@@ -447,17 +433,12 @@ func TestEvalDirRealPath(t *testing.T) {
 		t.Fatal("expected loopGuard false for plain dir")
 	}
 
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink eval on Windows")
-	}
 	target := filepath.Join(d, "target")
 	if err = os.MkdirAll(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(d, "link")
-	if err = os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, target, link)
 	got, loopGuard, err = evalDirRealPathForTest(link, bufs)
 	if err != nil {
 		t.Fatalf("evalDirRealPath symlink dir: %v", err)
@@ -579,20 +560,7 @@ func TestFileInfoForDirEntry(t *testing.T) {
 func TestParallelWalk(t *testing.T) {
 	d := t.TempDir() // Create a temporary directory for the test.
 
-	allFiles, cleanup := createComplexTestDirStructure(t, d)
-
-	// Filter expected files based on platform
-	var expectedFiles []string
-	if runtime.GOOS == "windows" {
-		// On Windows without symlinks, we only see files under rootDir
-		for _, f := range allFiles {
-			if strings.HasPrefix(f, "rootDir/") {
-				expectedFiles = append(expectedFiles, f)
-			}
-		}
-	} else {
-		expectedFiles = allFiles
-	}
+	expectedFiles, cleanup := createComplexTestDirStructure(t, d)
 
 	expectedErrors := 0
 	if permissionsEnforced() {
@@ -612,9 +580,6 @@ func permissionsEnforced() bool {
 // symlinked ancestor. A symlink back into the tree must not walk it twice, and
 // reported paths keep the root as given.
 func TestParallelWalk_SymlinkedRootAncestor(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink tests skipped on Windows")
-	}
 	real, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -624,9 +589,7 @@ func TestParallelWalk_SymlinkedRootAncestor(t *testing.T) {
 	mustSymlink(t, real, "../../dir1", filepath.Join("rootDir", "dir1", "sub", "back"))
 
 	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, real, link)
 
 	testWalkWithOptions(t, link, nil, []string{"rootDir/dir1/a.jpg"}, 0, nil)
 }
@@ -879,7 +842,7 @@ func TestParallelWalkWithContext_CancelDoesNotDeadlockOnFullBuffers(t *testing.T
 	// Create enough files to fill the 100-item channel buffer
 	mustMkdir(t, d, "rootDir")
 	for i := range 150 {
-		fileName := filepath.Join(d, "rootDir", "file"+string(rune('0'+(i%10)))+string(rune('0'+(i/10)))+".txt")
+		fileName := filepath.Join(d, "rootDir", fmt.Sprintf("file%03d.txt", i))
 		if err := os.WriteFile(fileName, []byte("content"), 0o644); err != nil {
 			t.Fatalf("Failed to write file %s: %v", fileName, err)
 		}
@@ -1280,9 +1243,6 @@ func TestWalk_ContextCancelled_SkipsErrorSends(t *testing.T) {
 			mustWriteFile(t, d, "file1.txt", "rootDir")
 			root := filepath.Join(d, "rootDir")
 			if tc.linkRoot {
-				if runtime.GOOS == "windows" {
-					t.Skip("symlink tests skipped on Windows")
-				}
 				mustSymlink(t, d, "rootDir", "rootLink")
 				root = filepath.Join(d, "rootLink")
 			}
@@ -1555,10 +1515,6 @@ func TestWalk_ReadDirError(t *testing.T) {
 }
 
 func TestWalk_SymlinkStatError(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink tests skipped on Windows")
-	}
-
 	d := t.TempDir()
 	root := filepath.Join(d, "rootDir")
 	mustMkdir(t, d, "rootDir")
@@ -1581,10 +1537,6 @@ func TestWalk_SymlinkStatError(t *testing.T) {
 }
 
 func TestWalk_SymlinkFileIncludeFilter(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink tests skipped on Windows")
-	}
-
 	d := t.TempDir()
 	root := filepath.Join(d, "rootDir")
 	mustMkdir(t, d, "rootDir")

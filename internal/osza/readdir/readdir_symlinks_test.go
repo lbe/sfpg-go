@@ -1,5 +1,3 @@
-//go:build linux
-
 package readdir_test
 
 import (
@@ -9,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/lbe/sfpg-go/internal/osza/readdir"
+	"github.com/lbe/sfpg-go/internal/testutil"
 )
 
 func TestReadDirSymlinks(t *testing.T) {
@@ -18,13 +17,9 @@ func TestReadDirSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	linkFile := filepath.Join(root, "linkfile")
-	if err := os.Symlink("target.txt", linkFile); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "target.txt", linkFile)
 	linkDir := filepath.Join(root, "linkdir")
-	if err := os.Symlink("..", linkDir); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "..", linkDir)
 
 	stdEntries, err := os.ReadDir(root)
 	if err != nil {

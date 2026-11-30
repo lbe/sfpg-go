@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +102,9 @@ func TestSetDirectories(t *testing.T) {
 // TestSetup_DBFilePermissions verifies that Setup creates the main and thumbs
 // database files with mode 0664.
 func TestSetup_DBFilePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows file modes report only the read-only attribute")
+	}
 	tempDir := t.TempDir()
 
 	ctx := context.Background()

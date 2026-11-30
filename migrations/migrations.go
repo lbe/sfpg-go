@@ -38,15 +38,7 @@ func NewThumbsMigrator(dbPath string) (*migrate.Migrate, error) {
 		return nil, fmt.Errorf("create thumbs migrations source: %w", err)
 	}
 
-	var dsn string
-	if dbPath == ":memory:" {
-		// Opaque URL form parses on Go 1.26.0+; sqlite://:memory: fails url.Parse there.
-		dsn = "sqlite::memory:"
-	} else {
-		dsn = "sqlite://" + filepath.ToSlash(dbPath)
-	}
-
-	m, err := migrateNewWithSourceInstanceFn("iofs", d, dsn)
+	m, err := migrateNewWithSourceInstanceFn("iofs", d, "sqlite://"+filepath.ToSlash(dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("initialize thumbs migrator: %w", err)
 	}

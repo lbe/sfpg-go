@@ -1,6 +1,7 @@
 package memlimit
 
 import (
+	"log/slog"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -24,7 +25,8 @@ func totalRAM() uint64 {
 	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
 	var status memoryStatusEx
 	status.Length = uint32(unsafe.Sizeof(status))
-	if ok, _, _ := proc.Call(uintptr(unsafe.Pointer(&status))); ok == 0 {
+	if ok, _, err := proc.Call(uintptr(unsafe.Pointer(&status))); ok == 0 {
+		slog.Debug("GlobalMemoryStatusEx failed", "err", err)
 		return 0
 	}
 	return status.TotalPhys

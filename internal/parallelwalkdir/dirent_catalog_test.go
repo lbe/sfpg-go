@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"testing"
 
 	"github.com/lbe/sfpg-go/internal/parallelwalkdir"
+	"github.com/lbe/sfpg-go/internal/testutil"
 )
 
 var catalogWalkImageInclude = regexp.MustCompile(`(?i)(?:jpe?g|gif|png)$`)
@@ -238,18 +240,13 @@ func TestParallelWalk_DirEntCatalog_readDirFailOnFilePath(t *testing.T) {
 }
 
 func TestParallelWalk_DirEntCatalog_symlinkToFileUsesBasenameKey(t *testing.T) {
-	if os.Getenv("GOOS") == "windows" {
-		t.Skip("symlinks")
-	}
 	root := t.TempDir()
 	target := filepath.Join(root, "payload.bin")
 	if err := os.WriteFile(target, []byte("jpeg"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "link.jpg")
-	if err := os.Symlink("payload.bin", link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "payload.bin", link)
 	info, err := os.Stat(link)
 	if err != nil {
 		t.Fatal(err)
@@ -290,6 +287,9 @@ func TestParallelWalk_DirEntCatalog_noSendReportedAllocs(t *testing.T) {
 		parallelwalkdir.WithSizeNotZero(),
 		parallelwalkdir.WithDirEntCatalog(getMap, unchangedCheck),
 	}
+	// A GC cycle empties the walk's sync.Pools. Keep the GC off so a cycle
+	// cannot land in one measurement and not the other.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	baseline := testing.AllocsPerRun(5, func() { drainParallelWalk(emptyRoot, opts...) })
 	catalog := testing.AllocsPerRun(5, func() { drainParallelWalk(treeRoot, opts...) })
 	if catalog > baseline+2 {

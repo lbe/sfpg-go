@@ -52,6 +52,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"os"
 	"regexp"
 	"regexp/syntax"
 	"runtime"
@@ -599,7 +600,7 @@ func appendPathSegment(buf []byte, baseLen int, name []byte) ([]byte, int, error
 	if len(buf) < need {
 		buf = buf[:need]
 	}
-	buf[baseLen] = '/'
+	buf[baseLen] = os.PathSeparator
 	copy(buf[baseLen+1:need], name)
 	return buf, need, nil
 }
@@ -846,7 +847,7 @@ func basenameInBuf(buf []byte, n int) []byte {
 	}
 	start := 0
 	for i := range n {
-		if buf[i] == '/' {
+		if os.IsPathSeparator(buf[i]) {
 			start = i + 1
 		}
 	}

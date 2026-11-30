@@ -103,6 +103,14 @@ func startUnitSubsystemManager(t *testing.T, mgr *SubsystemManager, cfg *config.
 	t.Helper()
 	ctx := context.Background()
 	mgr.Start(ctx, cfg, 1, 2, "", "", nil, nil, nil, nil, nil, nil)
+	// Close the discovery backlog when the test ends, so Windows can remove
+	// its files when the test does not call Shutdown. Closing it twice is safe.
+	discovery := mgr.discovery
+	t.Cleanup(func() {
+		if err := discovery.Close(); err != nil {
+			t.Errorf("close discovery backlog: %v", err)
+		}
+	})
 }
 
 // TestSubsystemManager_Shutdown_NilFields verifies Shutdown doesn't panic with nil fields.

@@ -79,8 +79,11 @@ func RemoveImagesDirPrefix(normalizedImagesDir, path string) (string, error) {
 
 	// Reject absolute paths that are not under the images directory.
 	// Relative paths are implicitly under the images dir (they will be
-	// resolved relative to it at processing time).
-	if filepath.IsAbs(normalizedPath) &&
+	// resolved relative to it at processing time). On Windows a path rooted
+	// at "/" has no volume, so filepath.IsAbs is false, but it is not relative
+	// to the images dir either.
+	rooted := filepath.IsAbs(normalizedPath) || strings.HasPrefix(normalizedPath, "/")
+	if rooted &&
 		normalizedPath != cleanDir &&
 		!strings.HasPrefix(normalizedPath, cleanDir+"/") {
 		return "", fmt.Errorf("invalid path: %q is outside images directory %q", path, normalizedImagesDir)

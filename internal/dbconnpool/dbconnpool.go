@@ -105,7 +105,7 @@ type Config struct {
 	// HealthCheckThreshold is the minimum idle duration before a connection is
 	// pinged on Get(). Connections idle for less than this are assumed healthy
 	// and returned without a round-trip ping.
-	// Default: 30s. Set to 0 to ping on every Get().
+	// Zero selects the default, 30s. A negative value pings on every Get().
 	HealthCheckThreshold time.Duration
 
 	// TestUseMemDB selects memory-VFS mode when dataSourceName is empty
@@ -659,13 +659,10 @@ func (p *DbSQLConnPool) Close() error {
 	close(p.done)
 	p.monitorWG.Wait()
 
-	// Force sql.DB to close idle connections by setting limits to 0.
-	// This helps ensure a clean shutdown.
-	p.pool.SetMaxIdleConns(0)
-	p.pool.SetMaxOpenConns(1) // Keep at least 1 to allow final operations
-	p.pool.SetConnMaxLifetime(0)
-
-	// Drain and close all idle connections from our channel.
+	// Close the idle connections in p.connections first. Closing a CpConn
+	// finalizes its prepared statements. SQLite cannot close a driver
+	// connection, or release its database files, while the connection has
+	// unfinalized statements.
 	for {
 		select {
 		case conn := <-p.connections:
@@ -679,6 +676,12 @@ func (p *DbSQLConnPool) Close() error {
 	}
 
 afterDrain:
+	// With no idle connections allowed, sql.DB closes the driver connections
+	// the CpConns above returned to it.
+	p.pool.SetMaxIdleConns(0)
+	p.pool.SetMaxOpenConns(1) // Keep at least 1 to allow final operations
+	p.pool.SetConnMaxLifetime(0)
+
 	// Wait for all active (checked-out) connections to be returned.
 	// This prevents "database is locked: unable to close due to unfinalized statements" errors.
 	const pollInterval = 10 * time.Millisecond

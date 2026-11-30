@@ -301,6 +301,7 @@ func TestReloadLoggingFromConfig(t *testing.T) {
 	app := New(getopt.Opt{
 		SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true},
 	}, "x.y.z")
+	defer app.Shutdown()
 
 	tempDir := t.TempDir()
 	app.setRootDir(&tempDir)

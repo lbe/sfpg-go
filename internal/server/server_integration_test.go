@@ -404,7 +404,8 @@ func TestIntegration_ConfigCache_ServerUsesConfig(t *testing.T) {
 		_ = app.writer.Close()
 	}
 
-	app.setDB() // This will call createDatabasePools which initializes cache middleware
+	app.closeDatabasePools() // setDB opens new pools in their place
+	app.setDB()              // This will call createDatabasePools which initializes cache middleware
 
 	ts := httptest.NewServer(app.getRouter())
 	defer ts.Close()

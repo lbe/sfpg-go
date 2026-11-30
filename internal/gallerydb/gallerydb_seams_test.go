@@ -112,6 +112,50 @@ func TestPrepareCustomQueries_CustomStatementFails(t *testing.T) {
 	}
 }
 
+// stmtRecorder is a DBTX that keeps each statement prepared through it.
+type stmtRecorder struct {
+	DBTX
+	stmts []*sql.Stmt
+}
+
+func (r *stmtRecorder) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	s, err := r.DBTX.PrepareContext(ctx, query)
+	if err == nil {
+		r.stmts = append(r.stmts, s)
+	}
+	return s, err
+}
+
+// TestPrepareCustomQueries_FailureClosesPreparedStatements verifies that a
+// failed prepare closes every statement prepared before it, both the sqlc
+// statements and the custom ones. SQLite cannot close a connection that has
+// unfinalized statements.
+func TestPrepareCustomQueries_FailureClosesPreparedStatements(t *testing.T) {
+	db, _, ctx := setupTestDB(t)
+	orig := prepareContextFn
+	prepareContextFn = func(ctx context.Context, d DBTX, query string) (*sql.Stmt, error) {
+		if query == upsertThumbnailBlob {
+			return nil, errors.New("prepare denied")
+		}
+		return orig(ctx, d, query)
+	}
+	t.Cleanup(func() { prepareContextFn = orig })
+
+	rec := &stmtRecorder{DBTX: db}
+	if _, err := PrepareCustomQueries(ctx, rec); err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if len(rec.stmts) == 0 {
+		t.Fatal("no statements were prepared before the failure")
+	}
+	for i, s := range rec.stmts {
+		// database/sql has no sentinel for a closed statement.
+		if _, err := s.ExecContext(ctx); err == nil || err.Error() != "sql: statement is closed" {
+			t.Errorf("statement %d after failed prepare: Exec err = %v, want it closed", i, err)
+		}
+	}
+}
+
 func TestCustomQueriesClose_HappyPath(t *testing.T) {
 	db := gallerytest.IsolatedDB(t)
 	q, err := PrepareCustomQueries(context.Background(), db)

@@ -66,7 +66,13 @@ func writeTags(t *testing.T, b backendChoice, path string, tags ...string) {
 		t.Fatal(err)
 	}
 	defer s.Shutdown()
-	if _, err = s.Command(append(append([]string{"-overwrite_original"}, tags...), path)...); err != nil {
+	operand := path
+	if !b.native {
+		if operand, err = wasmOperand(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = s.Command(append(append([]string{"-overwrite_original"}, tags...), operand)...); err != nil {
 		t.Fatalf("exiftool %q: %v", tags, err)
 	}
 }

@@ -83,8 +83,10 @@ func (p *fakeProcessor) ProcessDiscoveryFile(ctx context.Context, path string, _
 
 func (p *fakeProcessor) Close() error { return nil }
 
-// removePrefix is the Config.RemovePrefix of the tests.
+// removePrefix is the Config.RemovePrefix of the tests. Like
+// pathutil.RemoveImagesDirPrefix, it returns a slash-separated path.
 func removePrefix(normalizedDir, path string) (string, error) {
+	path = filepath.ToSlash(path)
 	if path == normalizedDir {
 		return "", nil
 	}

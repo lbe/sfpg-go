@@ -86,6 +86,12 @@ func (e *Extractor) Extract(ctx context.Context, path string) (Info, error) {
 	if err != nil {
 		return Info{}, fmt.Errorf("metadata: %w", err)
 	}
+	operand := path
+	if !e.backend.native {
+		if operand, err = wasmOperand(path); err != nil {
+			return Info{}, err
+		}
+	}
 	if err = e.sem.Acquire(ctx, 1); err != nil {
 		return Info{}, err
 	}
@@ -104,7 +110,7 @@ func (e *Extractor) Extract(ctx context.Context, path string) (Info, error) {
 		e.put(s, false)
 		return Info{}, err
 	}
-	out, err := s.Command(append(args(), path)...)
+	out, err := s.Command(append(args(), operand)...)
 	// A server whose command failed may be broken; the next file gets a new one.
 	large := size >= retireFileBytes || len(out) >= retireOutputBytes
 	e.put(s, err != nil || (!e.backend.native && large))

@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -277,8 +278,8 @@ func TestNormalizePath(t *testing.T) {
 	}{
 		{"empty string", "", ""},
 		{"whitespace only", "   ", ""},
-		{"clean path", "foo/bar/../baz", "foo/baz"},
-		{"trim and clean", "  /tmp/../var/log  ", "/var/log"},
+		{"clean path", "foo/bar/../baz", filepath.FromSlash("foo/baz")},
+		{"trim and clean", "  /tmp/../var/log  ", filepath.FromSlash("/var/log")},
 	}
 
 	for _, tt := range tests {

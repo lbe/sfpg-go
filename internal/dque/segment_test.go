@@ -28,6 +28,7 @@ func TestSegment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQueueSegment('%s') failed with '%s'\n", testDir, err.Error())
 	}
+	closeOnCleanup(t, seg)
 
 	//
 	// Add some items and remove one
@@ -76,6 +77,7 @@ func TestSegment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openQueueSegment('%s') failed with '%s'\n", testDir, err.Error())
 	}
+	closeOnCleanup(t, seg)
 	if seg.size() != 1 {
 		t.Fatalf("Expected size of 1")
 	}
@@ -182,6 +184,17 @@ func TestSegment_ErrorTypes(t *testing.T) {
 	}
 }
 
+// closeOnCleanup closes seg's file when the test ends; Windows cannot remove
+// the test directory while it is open.
+func closeOnCleanup[T any](t *testing.T, seg *qSegment[T]) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := seg.close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Errorf("close segment: %v", err)
+		}
+	})
+}
+
 // TestSegment_newQueueSegmentErrors verifies error paths in newQueueSegment.
 func TestSegment_newQueueSegmentErrors(t *testing.T) {
 	testDir := t.TempDir()
@@ -202,7 +215,7 @@ func TestSegment_newQueueSegmentErrors(t *testing.T) {
 
 	// Create a file with the segment name so newQueueSegment fails because it already exists.
 	segPath := (&qSegment[item1]{dirPath: workingDir, number: 1}).filePath()
-	if _, err = os.Create(segPath); err != nil {
+	if err = os.WriteFile(segPath, nil, 0o644); err != nil {
 		t.Fatalf("failed to create segment file: %s", err)
 	}
 
@@ -330,6 +343,7 @@ func TestSegment_turboOffWhenOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQueueSegment failed: %s", err)
 	}
+	closeOnCleanup(t, seg)
 
 	if err := seg.turboOff(); err != nil {
 		t.Fatalf("turboOff on non-turbo segment should be safe: %s", err)
@@ -344,6 +358,7 @@ func TestSegment_turboSyncWhenOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQueueSegment failed: %s", err)
 	}
+	closeOnCleanup(t, seg)
 
 	if err := seg.turboSync(); err != nil {
 		t.Fatalf("turboSync on non-turbo segment should be safe: %s", err)
@@ -371,6 +386,7 @@ func TestSegment_Turbo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQueueSegment('%s') failed\n", testDir)
 	}
+	closeOnCleanup(t, seg)
 
 	// turbo is off so expect syncCount to change
 	if seg.add(&item1{Name: "Number 1"}) != nil {
@@ -423,6 +439,7 @@ func TestSegment_closeNilsFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQueueSegment failed: %s", err)
 	}
+	closeOnCleanup(t, seg)
 
 	if seg.file == nil {
 		t.Fatalf("expected seg.file to be non-nil before close")

@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/lbe/sfpg-go/internal/testutil"
 )
 
 func copyPathBuf(path string) []byte {
@@ -53,9 +55,7 @@ func TestLstatAtStatAtParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	linkPath := filepath.Join(dir, "link")
-	if err := os.Symlink(filePath, linkPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, filePath, linkPath)
 
 	for _, tc := range []struct {
 		name string
@@ -205,9 +205,7 @@ func TestLstatJoinStatJoinParity(t *testing.T) {
 	}
 	linkName := "link"
 	linkPath := filepath.Join(dir, linkName)
-	if err := os.Symlink(filePath, linkPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, filePath, linkPath)
 
 	for _, tc := range []struct {
 		name string

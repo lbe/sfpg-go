@@ -3,6 +3,7 @@ package metadata
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -23,8 +24,11 @@ func TestDetectNative(t *testing.T) {
 			dir := t.TempDir()
 			var wantPath string
 			if tt.output != "" {
-				wantPath = filepath.Join(dir, "exiftool")
-				script := "#!/bin/sh\necho " + tt.output + "\n"
+				name, script := "exiftool", "#!/bin/sh\necho "+tt.output+"\n"
+				if runtime.GOOS == "windows" {
+					name, script = "exiftool.bat", "@echo "+tt.output+"\r\n"
+				}
+				wantPath = filepath.Join(dir, name)
 				if err := os.WriteFile(wantPath, []byte(script), 0o755); err != nil {
 					t.Fatal(err)
 				}

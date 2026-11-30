@@ -91,7 +91,10 @@ func TestInitQueue_LoadFailureFlockCloseFails(t *testing.T) {
 	t.Cleanup(func() { osReadDir = origReadDir })
 
 	origFlockClose := flockClose
-	flockClose = func(*flock.Flock) error {
+	flockClose = func(l *flock.Flock) error {
+		// Close the lock file so Windows can remove the test directory, then
+		// report the failure under test.
+		_ = origFlockClose(l)
 		return errors.New("flock close denied")
 	}
 	t.Cleanup(func() { flockClose = origFlockClose })
