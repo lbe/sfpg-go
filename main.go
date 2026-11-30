@@ -1,4 +1,4 @@
-//go:generate ./scripts/gen_version.sh
+//go:generate go run ./scripts/gen_version.go
 
 // Package main is the entry point for SFPG (Simple Fast Photo Gallery).
 // It parses command-line options, handles special commands (--unlock-account,
@@ -66,7 +66,7 @@ var (
 // HTTP server with graceful shutdown handling.
 //
 // The Version variable is declared in version.go and injected by the
-// //go:generate directive (./scripts/gen_version.sh).
+// //go:generate directive (./scripts/gen_version.go).
 func main() {
 	osExit(runMain())
 }

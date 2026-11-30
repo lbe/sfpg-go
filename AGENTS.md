@@ -49,7 +49,7 @@ See [.cursor/rules/approval-before-action.mdc](.cursor/rules/approval-before-act
 
 ## Project safeguards
 
-- Never manually edit `version.go`; `scripts/gen_version.sh` manages it through
+- Never manually edit `version.go`; `scripts/gen_version.go` manages it through
   `go generate` and Air rebuilds.
 - Do not stop, restart, or interfere with `air`. The dev server is at
   `http://localhost:8083`; let Air rebuild after edits. If changes are not reflected,
