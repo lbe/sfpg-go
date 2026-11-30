@@ -24,20 +24,22 @@ func init() {
 
 // batchedWrite is one write in a batch. Exactly one field is set.
 type batchedWrite struct {
-	File        *files.File
-	InvalidFile *files.InvalidFile
-	CacheEntry  *cachelite.HTTPCacheEntry
-	FolderIndex *folderIndexRow
+	File             *files.File
+	InvalidFile      *files.InvalidFile
+	CacheEntry       *cachelite.HTTPCacheEntry
+	FolderIndex      *folderIndexRow
+	FolderIndexRange *folderIndexRange
 }
 
 // batchedWriteWire is the gob form of batchedWrite: each write is encoded on
 // its own, so a nil field stays nil. files.File has its own GobEncode for its
 // *bytes.Buffer thumbnail.
 type batchedWriteWire struct {
-	FileData        []byte
-	InvalidFileData []byte
-	CacheEntryData  []byte
-	FolderIndexData []byte
+	FileData             []byte
+	InvalidFileData      []byte
+	CacheEntryData       []byte
+	FolderIndexData      []byte
+	FolderIndexRangeData []byte
 }
 
 // GobEncode encodes bw for the overflow queue.
@@ -62,6 +64,11 @@ func (bw batchedWrite) GobEncode() ([]byte, error) {
 	if bw.FolderIndex != nil {
 		if w.FolderIndexData, err = encodeGob(bw.FolderIndex); err != nil {
 			return nil, fmt.Errorf("gob encode FolderIndex: %w", err)
+		}
+	}
+	if bw.FolderIndexRange != nil {
+		if w.FolderIndexRangeData, err = encodeGob(bw.FolderIndexRange); err != nil {
+			return nil, fmt.Errorf("gob encode FolderIndexRange: %w", err)
 		}
 	}
 	return encodeGob(w)
@@ -97,6 +104,12 @@ func (bw *batchedWrite) GobDecode(data []byte) error {
 			return fmt.Errorf("gob decode FolderIndex: %w", err)
 		}
 	}
+	if len(w.FolderIndexRangeData) > 0 {
+		bw.FolderIndexRange = new(folderIndexRange)
+		if err := decodeGob(w.FolderIndexRangeData, bw.FolderIndexRange); err != nil {
+			return fmt.Errorf("gob decode FolderIndexRange: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -127,6 +140,10 @@ func (bw batchedWrite) size() int64 {
 		return int64(len(bw.CacheEntry.Body)) + 256
 	case bw.FolderIndex != nil:
 		return 128
+	case bw.FolderIndexRange != nil:
+		// A range is a whole transaction of work: it fills the batch, so a
+		// batch holds at most one and flushes as soon as it arrives.
+		return maxBatchBytes
 	}
 	return 64
 }

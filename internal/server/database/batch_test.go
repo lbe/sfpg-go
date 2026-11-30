@@ -956,6 +956,37 @@ func TestBatchedWrite_GobRoundTrip_FolderIndexRow(t *testing.T) {
 	}
 }
 
+func TestBatchedWrite_GobRoundTrip_FolderIndexRange(t *testing.T) {
+	original := batchedWrite{FolderIndexRange: &folderIndexRange{
+		Recompute:  true,
+		After:      5,
+		Through:    70,
+		Folders:    "[3,9]",
+		Generation: 1_700_000_000_123,
+	}}
+	encoded, err := original.GobEncode()
+	if err != nil {
+		t.Fatalf("GobEncode: %v", err)
+	}
+	var decoded batchedWrite
+	if err := decoded.GobDecode(encoded); err != nil {
+		t.Fatalf("GobDecode: %v", err)
+	}
+	if decoded.File != nil || decoded.InvalidFile != nil || decoded.CacheEntry != nil || decoded.FolderIndex != nil {
+		t.Error("decoded another kind of write")
+	}
+	if decoded.FolderIndexRange == nil || *decoded.FolderIndexRange != *original.FolderIndexRange {
+		t.Errorf("FolderIndexRange: got %+v, want %+v", decoded.FolderIndexRange, *original.FolderIndexRange)
+	}
+}
+
+// A range fills a batch by itself, so the batcher flushes it as it arrives.
+func TestBatchedWrite_SizeOfRangeFillsBatch(t *testing.T) {
+	if got := (batchedWrite{FolderIndexRange: &folderIndexRange{}}).size(); got != maxBatchBytes {
+		t.Errorf("size = %d, want maxBatchBytes %d", got, int64(maxBatchBytes))
+	}
+}
+
 func TestBatchedWrite_GobDecode_InvalidInvalidFileData(t *testing.T) {
 	var buf bytes.Buffer
 	if err := gob.NewEncoder(&buf).Encode(batchedWriteWire{InvalidFileData: []byte("not gob data")}); err != nil {

@@ -41,6 +41,14 @@ type CustomQuerier interface {
 	// dest table is runtime CloneEmpty, so the INSERT is prepared on the batcher
 	// transaction, not at pool Prepare. It requires WithTx (a non-nil tx).
 	InsertFileFolderIndexNewRows(ctx context.Context, rows []InsertFileFolderIndexNewParams) error
+	// CopyFileFolderIndexNewRange copies the file_folder_index rows with file_id
+	// in (after, through] whose folder is not in the JSON array exclude into
+	// file_folder_index_new. It requires WithTx.
+	CopyFileFolderIndexNewRange(ctx context.Context, after, through int64, exclude string) error
+	// InsertFileFolderIndexNewFolders computes into file_folder_index_new the rows
+	// of the folders in the JSON array folders from their files with id up to
+	// through. It requires WithTx.
+	InsertFileFolderIndexNewFolders(ctx context.Context, folders string, through int64) error
 	// FileFolderIndexNewExists reports whether the file_folder_index_new dest table
 	// exists without executing an INSERT and without aborting the caller's tx when
 	// the table is missing. Used by the writebatcher flush to skip index rows only.
@@ -510,6 +518,42 @@ func (cq *CustomQueries) InsertFileFolderIndexNewRows(ctx context.Context, rows 
 			prevID, nextID, row.FirstID, row.LastID); err != nil {
 			return fmt.Errorf("insert folder index row for file %d: %w", row.FileID, err)
 		}
+	}
+	return nil
+}
+
+// CopyFileFolderIndexNewRange copies the file_folder_index rows with file_id in
+// (after, through] whose folder is not in the JSON array exclude into
+// file_folder_index_new. Like InsertFileFolderIndexNewRows, it is prepared on
+// the transaction and requires WithTx.
+func (cq *CustomQueries) CopyFileFolderIndexNewRange(ctx context.Context, after, through int64, exclude string) error {
+	return cq.execOnTx(ctx, "CopyFileFolderIndexNewRange", sqlcqueries.CopyFileFolderIndexRangeSQL(), after, through, exclude)
+}
+
+// InsertFileFolderIndexNewFolders computes into file_folder_index_new the rows
+// of the folders in the JSON array folders from their files with id up to
+// through. Like InsertFileFolderIndexNewRows, it is prepared on the
+// transaction and requires WithTx.
+func (cq *CustomQueries) InsertFileFolderIndexNewFolders(ctx context.Context, folders string, through int64) error {
+	return cq.execOnTx(ctx, "InsertFileFolderIndexNewFolders", sqlcqueries.InsertFileFolderIndexNewFoldersSQL(), folders, through)
+}
+
+// execOnTx prepares query on the bound transaction and runs it once with args.
+func (cq *CustomQueries) execOnTx(ctx context.Context, name, query string, args ...any) error {
+	if cq.tx == nil {
+		return fmt.Errorf("%s requires WithTx (non-nil transaction)", name)
+	}
+	stmt, err := prepareContextFn(ctx, cq.tx, stripSQLComments(query))
+	if err != nil {
+		return fmt.Errorf("prepare %s: %w", name, err)
+	}
+	defer func() {
+		if cerr := stmtCloseFn(stmt); cerr != nil {
+			slog.Debug("close statement", "name", name, "err", cerr)
+		}
+	}()
+	if _, err = stmtExecContextFn(ctx, stmt, args...); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
 }

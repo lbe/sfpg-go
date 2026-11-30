@@ -217,6 +217,26 @@ func TestWaitFolderIndexCommittedReturnsAtZero(t *testing.T) {
 	}
 }
 
+// A wait wakes when the last write commits, without waiting for a poll.
+func TestWaitFolderIndexCommittedWakesAtCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var w Writer
+		gen := w.index.bumpGeneration()
+		w.index.addInflight(gen, 1)
+		done := make(chan error, 1)
+		start := time.Now()
+		go func() { done <- w.waitFolderIndexCommitted(context.Background()) }()
+		synctest.Wait()
+		w.index.committed([]batchedWrite{rangeWrite(gen, 1)})
+		if err := <-done; err != nil {
+			t.Fatalf("wait: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Errorf("wait returned after %v, want at the commit", elapsed)
+		}
+	})
+}
+
 func TestWaitFolderIndexCommittedCanceled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var w Writer
@@ -234,6 +254,12 @@ func indexWrite(gen, fileID int64) batchedWrite {
 	return batchedWrite{FolderIndex: &folderIndexRow{FileID: fileID, FolderID: 1, Generation: gen}}
 }
 
+// rangeWrite returns a folder-index copy range ending at through in
+// generation gen.
+func rangeWrite(gen, through int64) batchedWrite {
+	return batchedWrite{FolderIndexRange: &folderIndexRange{Through: through, Folders: "[]", Generation: gen}}
+}
+
 func TestFolderIndexIndexOnlyAndInactive(t *testing.T) {
 	cacheWrite := batchedWrite{CacheEntry: &cachelite.HTTPCacheEntry{Key: "k"}}
 	tests := []struct {
@@ -243,6 +269,7 @@ func TestFolderIndexIndexOnlyAndInactive(t *testing.T) {
 		want   bool
 	}{
 		{"index rows while inactive", false, []batchedWrite{indexWrite(1, 1), indexWrite(1, 2)}, true},
+		{"a row and a range while inactive", false, []batchedWrite{indexWrite(1, 1), rangeWrite(1, 2)}, true},
 		{"index rows while active", true, []batchedWrite{indexWrite(5, 1)}, false},
 		{"mixed with a cache entry", false, []batchedWrite{indexWrite(1, 1), cacheWrite}, false},
 		{"empty slot", false, []batchedWrite{{}}, false},
@@ -281,20 +308,23 @@ func TestFolderIndexDropBatch(t *testing.T) {
 	}
 }
 
-// rowsToWrite returns the rows to insert: none unless a rebuild is active and
-// its destination table exists, and only rows of the current generation.
-func TestFolderIndexRowsToWrite(t *testing.T) {
+// toWrite returns the rows to insert and ranges to run: none unless a rebuild
+// is active and its destination table exists, and only those of the current
+// generation.
+func TestFolderIndexToWrite(t *testing.T) {
 	const current int64 = 42
-	batch := []batchedWrite{indexWrite(current, 10), indexWrite(7, 1), indexWrite(current, 2)}
+	batch := []batchedWrite{indexWrite(current, 10), indexWrite(7, 1), indexWrite(current, 2),
+		rangeWrite(current, 100), rangeWrite(7, 200)}
 	tests := []struct {
 		name       string
 		active     bool
 		createDest bool
 		want       []int64
+		wantRanges []int64
 	}{
-		{"inactive rebuild writes nothing", false, true, nil},
-		{"missing destination writes nothing", true, false, nil},
-		{"active rebuild writes current generation only", true, true, []int64{10, 2}},
+		{"inactive rebuild writes nothing", false, true, nil, nil},
+		{"missing destination writes nothing", true, false, nil, nil},
+		{"active rebuild writes current generation only", true, true, []int64{10, 2}, []int64{100}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -315,9 +345,9 @@ func TestFolderIndexRowsToWrite(t *testing.T) {
 			var x folderIndex
 			x.active.Store(tt.active)
 			x.generation = current
-			params, err := x.rowsToWrite(ctx, batch, cpc.Queries)
+			params, ranges, err := x.toWrite(ctx, batch, cpc.Queries)
 			if err != nil {
-				t.Fatalf("rowsToWrite: %v", err)
+				t.Fatalf("toWrite: %v", err)
 			}
 			var got []int64
 			for _, p := range params {
@@ -325,6 +355,13 @@ func TestFolderIndexRowsToWrite(t *testing.T) {
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("file ids = %v, want %v", got, tt.want)
+			}
+			var gotRanges []int64
+			for _, r := range ranges {
+				gotRanges = append(gotRanges, r.Through)
+			}
+			if !slices.Equal(gotRanges, tt.wantRanges) {
+				t.Errorf("range ends = %v, want %v", gotRanges, tt.wantRanges)
 			}
 		})
 	}
@@ -343,6 +380,7 @@ func TestFolderIndexCommittedDecrementsInflight(t *testing.T) {
 		{"stale generation leaves the count", 1, []batchedWrite{indexWrite(stale, 1)}, 1},
 		{"count never goes negative", 0, []batchedWrite{indexWrite(current, 1)}, 0},
 		{"only matching rows decrement", 3, []batchedWrite{indexWrite(stale, 1), indexWrite(current, 2), indexWrite(current, 3)}, 1},
+		{"a range of the generation decrements", 2, []batchedWrite{rangeWrite(current, 1), rangeWrite(stale, 2)}, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

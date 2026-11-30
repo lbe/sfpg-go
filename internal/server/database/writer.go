@@ -24,8 +24,8 @@ const (
 )
 
 // Writer sends the gallery's writes through one batcher: processed files,
-// invalid files, HTTP cache entries and folder-index rows. Each batch is one
-// transaction. Writes that do not fit in memory overflow to a queue on disk,
+// invalid files, HTTP cache entries, and folder-index rows and ranges. Each
+// batch is one transaction. Writes that do not fit in memory overflow to a queue on disk,
 // <main db>-dque, and survive a restart.
 type Writer struct {
 	dqueDir         string

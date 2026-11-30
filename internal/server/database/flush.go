@@ -49,11 +49,11 @@ func (f *flush) putConn() {
 }
 
 // write writes the batch in tx: files, invalid files, gallery cache entries,
-// other cache entries, then folder-index rows.
+// other cache entries, then folder-index rows and ranges.
 func (f *flush) write(ctx context.Context, tx *sql.Tx, batch []batchedWrite) error {
 	f.w.wroteDML.Store(false)
 	qtx := f.conn.Queries.WithTx(tx)
-	indexRows, err := f.w.index.rowsToWrite(ctx, batch, qtx)
+	indexRows, indexRanges, err := f.w.index.toWrite(ctx, batch, qtx)
 	if err != nil {
 		return err
 	}
@@ -71,7 +71,12 @@ func (f *flush) write(ctx context.Context, tx *sql.Tx, batch []batchedWrite) err
 			return fmt.Errorf("insert folder index rows: %w", err)
 		}
 	}
-	f.w.wroteDML.Store(len(indexRows) > 0 || slices.ContainsFunc(batch, func(bw batchedWrite) bool {
+	for _, r := range indexRanges {
+		if err = f.w.index.writeRange(ctx, qtx, r); err != nil {
+			return err
+		}
+	}
+	f.w.wroteDML.Store(len(indexRows) > 0 || len(indexRanges) > 0 || slices.ContainsFunc(batch, func(bw batchedWrite) bool {
 		return bw.File != nil || bw.InvalidFile != nil || bw.CacheEntry != nil
 	}))
 	return nil
@@ -136,7 +141,7 @@ func (f *flush) succeeded(batch []batchedWrite) {
 
 func (f *flush) failed(err error, batch []batchedWrite) {
 	f.putConn()
-	var fileCount, invalidCount, cacheCount, indexCount int
+	var fileCount, invalidCount, cacheCount, indexCount, rangeCount int
 	for _, bw := range batch {
 		switch {
 		case bw.File != nil:
@@ -147,10 +152,13 @@ func (f *flush) failed(err error, batch []batchedWrite) {
 			cacheCount++
 		case bw.FolderIndex != nil:
 			indexCount++
+		case bw.FolderIndexRange != nil:
+			rangeCount++
 		}
 	}
 	slog.Error("failed to flush unified batch", "err", err, "files", fileCount,
-		"invalid_files", invalidCount, "cache_entries", cacheCount, "folder_index", indexCount)
+		"invalid_files", invalidCount, "cache_entries", cacheCount, "folder_index", indexCount,
+		"folder_index_ranges", rangeCount)
 	if cacheCount > 0 && f.w.onCacheFailed != nil {
 		f.w.onCacheFailed()
 	}
