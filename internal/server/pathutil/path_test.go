@@ -133,7 +133,7 @@ func TestRemoveImagesDirPrefix(t *testing.T) {
 			name:          "path with only images dir",
 			normalizedDir: "/var/images",
 			path:          "/var/images",
-			want:          "/var/images", // Prefix "/var/images/" doesn't match "/var/images"
+			want:          "", // the gallery root
 			wantErr:       false,
 		},
 		{

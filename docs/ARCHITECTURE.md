@@ -1440,7 +1440,7 @@ Result:         "/var/lib/sfpg/images/gallery/vacation/photo.jpg"
 
 **Solution 3: Path Validation**
 
-Serving and discovery use `pathutil.SafeImagePath` (absolute join + prefix check) so `../` cannot escape `image_directory`. Import/discovery paths are normalized with `pathutil.RemoveImagesDirPrefix` (reject `..` segments and absolute paths outside the images root). A path that starts with `/` counts as absolute on every OS, including Windows, where it has no drive letter.
+Serving and discovery use `pathutil.SafeImagePath` (absolute join + prefix check) so `../` cannot escape `image_directory`. Import/discovery paths are normalized with `pathutil.RemoveImagesDirPrefix` (reject `..` segments and absolute paths outside the images root). A path that starts with `/` counts as absolute on every OS, including Windows, where it has no drive letter. The images directory itself maps to `""`, the gallery path of the root folder, so the discovery catalog finds the root folder's files.
 
 ```go
 // SafeImagePath — used before opening files for serve/thumbnail

@@ -56,6 +56,7 @@ func SafeImagePath(imagesDir, filePath string) (string, error) {
 
 // RemoveImagesDirPrefix removes images dir prefix with path traversal check.
 // normalizedImagesDir should be the pre-normalized result of filepath.ToSlash(imagesDir).
+// The images directory itself returns "", the gallery path of the root folder.
 // Returns an error if the resulting path contains path traversal sequences (..)
 // or if an absolute path lies outside the images directory.
 func RemoveImagesDirPrefix(normalizedImagesDir, path string) (string, error) {
@@ -87,6 +88,11 @@ func RemoveImagesDirPrefix(normalizedImagesDir, path string) (string, error) {
 		normalizedPath != cleanDir &&
 		!strings.HasPrefix(normalizedPath, cleanDir+"/") {
 		return "", fmt.Errorf("invalid path: %q is outside images directory %q", path, normalizedImagesDir)
+	}
+
+	// The images directory itself is the gallery root, stored as "".
+	if normalizedPath == cleanDir {
+		return "", nil
 	}
 
 	result := strings.TrimPrefix(normalizedPath, cleanDir+"/")

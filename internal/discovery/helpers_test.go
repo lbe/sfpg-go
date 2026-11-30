@@ -3,11 +3,9 @@ package discovery
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +16,7 @@ import (
 	"github.com/lbe/sfpg-go/internal/server/database"
 	"github.com/lbe/sfpg-go/internal/server/files"
 	"github.com/lbe/sfpg-go/internal/server/modulestate"
+	"github.com/lbe/sfpg-go/internal/server/pathutil"
 )
 
 // fakeWriter is the Service's Writer: it keeps what was submitted and holds
@@ -83,20 +82,6 @@ func (p *fakeProcessor) ProcessDiscoveryFile(ctx context.Context, path string, _
 
 func (p *fakeProcessor) Close() error { return nil }
 
-// removePrefix is the Config.RemovePrefix of the tests. Like
-// pathutil.RemoveImagesDirPrefix, it returns a slash-separated path.
-func removePrefix(normalizedDir, path string) (string, error) {
-	path = filepath.ToSlash(path)
-	if path == normalizedDir {
-		return "", nil
-	}
-	prefix := normalizedDir + "/"
-	if !strings.HasPrefix(path, prefix) {
-		return "", fmt.Errorf("path %q is not under %q", path, normalizedDir)
-	}
-	return path[len(prefix):], nil
-}
-
 // testDatabase is a migrated database with the parts discovery reads and
 // writes. Its pools and writer close when the test ends.
 type testDatabase struct {
@@ -131,7 +116,7 @@ func openTestDatabase(t *testing.T, normalizedImagesDir string) testDatabase {
 	})
 	return testDatabase{
 		state:   modulestate.NewService(rw),
-		catalog: database.NewDiscoveryDirEntMapFunc(ro, normalizedImagesDir, removePrefix),
+		catalog: database.NewDiscoveryDirEntMapFunc(ro, normalizedImagesDir, pathutil.RemoveImagesDirPrefix),
 		writer:  writer,
 	}
 }
@@ -144,7 +129,7 @@ func newTestService(t *testing.T, cfg Config, deps Deps) *Service {
 		cfg.BacklogDir = filepath.Join(t.TempDir(), "discovery-dque")
 	}
 	if cfg.RemovePrefix == nil {
-		cfg.RemovePrefix = removePrefix
+		cfg.RemovePrefix = pathutil.RemoveImagesDirPrefix
 	}
 	if deps.Catalog == nil {
 		deps.Catalog = emptyCatalog
