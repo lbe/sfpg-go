@@ -4,9 +4,14 @@ package server
 
 import "os"
 
-// execReplacement starts a replacement process for path and returns once it
-// has started. Windows has no exec: the caller must exit afterwards. The child
-// inherits stdin, stdout and stderr.
+// execReplacement starts a replacement process for path and waits for it to
+// exit. Windows has no exec, so the current process stays alive as a stand-in
+// for the replacement. A supervisor that restarts the program when it exits,
+// such as the air dev loop, then sees one running process rather than an exited
+// one next to an orphaned replacement. When the replacement exits,
+// execReplacement exits with its exit code, so it returns only if the
+// replacement cannot be started or waited for. The replacement inherits stdin,
+// stdout and stderr.
 func execReplacement(path string, args, env []string) error {
 	proc, err := os.StartProcess(path, args, &os.ProcAttr{
 		Env:   env,
@@ -15,5 +20,10 @@ func execReplacement(path string, args, env []string) error {
 	if err != nil {
 		return err
 	}
-	return proc.Release()
+	state, err := proc.Wait()
+	if err != nil {
+		return err
+	}
+	osExit(state.ExitCode())
+	return nil
 }

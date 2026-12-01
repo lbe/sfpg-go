@@ -222,7 +222,8 @@ func envTruthySkipStartupDiscovery(env []string) bool {
 }
 
 // ExecRestart replaces the process with a fresh instance: it execs in place on
-// Unix, and on Windows starts a replacement and exits 0.
+// Unix, and on Windows starts a replacement, waits for it, and exits with its
+// exit code.
 // logFile is the absolute path to append after restart; empty skips SEPG_LOG_FILE.
 func (m *RuntimeManager) ExecRestart(logFile string) {
 	exe, err := os.Executable()
