@@ -10,12 +10,12 @@ require (
 	github.com/golang-migrate/migrate/v4 v4.20.1
 	github.com/gorilla/sessions v1.4.0
 	github.com/klauspost/compress v1.20.5
-	github.com/lbe/go-exiftool-wasm v0.7.1
+	github.com/lbe/go-exiftool-wasm v0.8.0
 	github.com/lbe/go-image-phash v0.2.0
 	github.com/lbe/wuffs-wasm v0.6.0
 	github.com/m8rge/go-scaled-jpeg v1.2.0
 	github.com/ncruces/go-exiftool v0.4.2
-	github.com/ncruces/go-sqlite3 v0.38.1
+	github.com/ncruces/go-sqlite3 v0.38.2
 	github.com/phsym/console-slog v0.3.1
 	github.com/pkg/profile v1.7.0
 	golang.org/x/crypto v0.59.0
@@ -55,7 +55,7 @@ require (
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/ncruces/go-sqlite3-wasm/v6 v6.7.35401 // indirect
-	github.com/ncruces/go-strftime v1.1.0 // indirect
+	github.com/ncruces/go-strftime v1.2.0 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
 	github.com/pierrec/lz4/v4 v4.1.34 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
@@ -67,7 +67,7 @@ require (
 	modernc.org/libc v1.82.14 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.13.1 // indirect
-	modernc.org/sqlite v1.63.0 // indirect
+	modernc.org/sqlite v1.64.0 // indirect
 )
 
 replace github.com/ncruces/go-exiftool => github.com/lbe/go-exiftool v0.4.3

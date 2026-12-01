@@ -1,4 +1,4 @@
-//go:build !onlyExternalExifTool
+//go:build !windows && !onlyExternalExifTool
 
 package metadata
 
@@ -20,5 +20,14 @@ func TestGuestMountOf(t *testing.T) {
 		if got := guestMountOf(tt.guestPath); got != tt.want {
 			t.Errorf("guestMountOf(%q) = %q, want %q", tt.guestPath, got, tt.want)
 		}
+	}
+}
+
+func TestWASMOperand(t *testing.T) {
+	if got, err := wasmOperand("/photos/a.jpg"); err != nil || got != "/photos/a.jpg" {
+		t.Errorf(`wasmOperand("/photos/a.jpg") = %q, %v; want "/photos/a.jpg", nil`, got, err)
+	}
+	if got, err := wasmOperand("/dev/photos/a.jpg"); err == nil {
+		t.Errorf(`wasmOperand("/dev/photos/a.jpg") = %q, nil; want an error`, got)
 	}
 }

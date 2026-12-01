@@ -8,7 +8,7 @@ embed ExifTool, Perl or zeroperl; they run the `exiftool` installed on the syste
 ## ExifTool
 
 - Version: 13.55, embedded through
-  [`github.com/lbe/go-exiftool-wasm`](https://github.com/lbe/go-exiftool-wasm) v0.6.0.
+  [`github.com/lbe/go-exiftool-wasm`](https://github.com/lbe/go-exiftool-wasm) v0.8.0.
 - Copyright 2003-2026, Phil Harvey.
 - License: free software; you can redistribute it and/or modify it under the same
   terms as Perl itself: either the [Artistic License](licenses/Artistic-1.0-Perl.txt)

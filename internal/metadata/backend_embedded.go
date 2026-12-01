@@ -10,16 +10,13 @@ import (
 
 var _ server = wasmServer{}
 
-// wasmServer is an embedded WASM ExifTool server and the volume it mounted at
-// its "/" when it started; see serverVolume.
+// wasmServer is an embedded WASM ExifTool server.
 type wasmServer struct {
 	*wasmexif.Server
-	vol string
 }
 
-// operand returns the operand that names path for this server; see
-// wasmOperand.
-func (s wasmServer) operand(path string) (string, error) { return wasmOperand(path, s.vol) }
+// operand returns the operand that names path; see wasmOperand.
+func (wasmServer) operand(path string) (string, error) { return wasmOperand(path) }
 
 // holdsPeak returns true: WASM memory grows and never shrinks.
 func (wasmServer) holdsPeak() bool { return true }
@@ -41,11 +38,9 @@ func newServer(b backendChoice) (server, error) {
 	if b.native {
 		return startNative()
 	}
-	// A WASM server mounts the volume of the working directory as it starts.
-	vol := serverVolume()
 	s, err := wasmexif.NewServer()
 	if err != nil {
 		return nil, err
 	}
-	return wasmServer{Server: s, vol: vol}, nil
+	return wasmServer{s}, nil
 }

@@ -21,14 +21,12 @@ jobs:
           node-version: "24"
           cache: "npm"
 
+      # CI uses the npm packages only for Prettier in format-check. Install
+      # scripts are skipped: the postinstall installs Playwright's browsers
+      # and their system libraries, which CI does not use.
       - name: Install Dependencies
-        env:
-          # Playwright browser postinstalls (from @executeautomation/playwright-mcp-server)
-          # race on the ms-playwright dirlock under Node 24. CI doesn't run
-          # Playwright, so skip the parallel browser downloads entirely.
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: |
-          npm ci
+          npm ci --ignore-scripts
           go mod download
 
       - name: Run golangci-lint
