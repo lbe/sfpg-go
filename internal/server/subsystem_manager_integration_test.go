@@ -28,7 +28,7 @@ func startTestManager(t *testing.T, minPoolWorkers, maxPoolWorkers int, cfg *con
 		opt(app)
 	}
 
-	app.Start(
+	if err := app.Start(
 		app.RuntimeManager.ctx,
 		cfg,
 		minPoolWorkers,
@@ -39,7 +39,9 @@ func startTestManager(t *testing.T, minPoolWorkers, maxPoolWorkers int, cfg *con
 		app.getRouter,
 		app.GetHandlerQueries,
 		app.GetETagVersion,
-	)
+	); err != nil {
+		t.Fatal(err)
+	}
 
 	return app.SubsystemManager, app
 }
@@ -305,7 +307,9 @@ func TestSubsystemManager_StartPool_ProcessesDiscoveredFile(t *testing.T) {
 	fp := &recordingFileProcessor{}
 	WithFileProcessor(fp)(app.SubsystemManager)
 
-	app.SubsystemManager.Start(app.RuntimeManager.ctx, cfg, 1, 2, app.imagesDir, app.normalizedImagesDir, removeImagesDirPrefix, app.getRouter, app.GetHandlerQueries, app.GetETagVersion, nil, nil)
+	if err := app.SubsystemManager.Start(app.RuntimeManager.ctx, cfg, 1, 2, app.imagesDir, app.normalizedImagesDir, removeImagesDirPrefix, app.getRouter, app.GetHandlerQueries, app.GetETagVersion, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := os.WriteFile(filepath.Join(app.imagesDir, "test.jpg"), []byte("x"), 0o644); err != nil {
 		t.Fatalf("write image: %v", err)

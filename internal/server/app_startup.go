@@ -220,14 +220,16 @@ func (app *App) Run(minPoolWorkers, maxPoolWorkers int) error {
 
 	// --- SubsystemManager: creates queue, fileProcessor, preloadManager,
 	//     moduleStateService, pool, and processingStats ---
-	app.Start(
+	if err := app.Start(
 		app.RuntimeManager.ctx, app.ConfigManager.Config, minPoolWorkers, maxPoolWorkers,
 		app.imagesDir, app.normalizedImagesDir,
 		removeImagesDirPrefix,
 		app.getRouter,
 		app.GetHandlerQueries,
 		app.GetETagVersion,
-	)
+	); err != nil {
+		return fmt.Errorf("start subsystems: %w", err)
+	}
 
 	// Run file discovery based on config value (defaults to true)
 	runDiscovery := true // default

@@ -62,7 +62,8 @@ func NewSubsystemManager(infra *InfrastructureService) *SubsystemManager {
 // ─── Lifecycle ──────────────────────────────────────────────────────
 
 // Start creates all subsystems from config. Call after config is loaded
-// and imagesDir is set but before handler building.
+// and imagesDir is set but before handler building. It returns an error, having
+// created nothing, when the metadata extractor cannot be created.
 func (m *SubsystemManager) Start(
 	ctx context.Context,
 	cfg *config.Config,
@@ -74,7 +75,7 @@ func (m *SubsystemManager) Start(
 	getETagVersion func() string,
 	onRunning func(delta int),
 	onFileInserted func(size int64),
-) {
+) error {
 	// Worker pool size: App.Run parameters are the base defaults; config
 	// overrides only when explicitly positive (> 0). Min idle 0 means no idle
 	// workers; max 0 sizes from CPU cores. The memory limit may then cut the
@@ -94,7 +95,11 @@ func (m *SubsystemManager) Start(
 	}
 	// File processor (tests may inject a fake via m.fileProcessor)
 	if m.fileProcessor == nil {
-		m.extractor = metadata.New()
+		e, err := metadata.New()
+		if err != nil {
+			return err
+		}
+		m.extractor = e
 		m.fileProcessor = files.NewFileProcessor(imagesDir, m.extractor)
 	}
 	wasmServers := 0
@@ -178,6 +183,7 @@ func (m *SubsystemManager) Start(
 		panic("main")
 	}
 	m.discovery = svc
+	return nil
 }
 
 // StartPool starts the discovery workers and closes poolDone when they and

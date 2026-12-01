@@ -17,7 +17,10 @@ import (
 
 func TestProcessFileContents(t *testing.T) {
 	ctx := context.Background()
-	extractor := metadata.New()
+	extractor, err := metadata.New()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = extractor.Close() })
 	generators := thumbnail.NewPool()
 	t.Cleanup(generators.Close)

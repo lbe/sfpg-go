@@ -25,17 +25,25 @@ import (
 const fixture = "../../testdata/Metadata_test_file_-_includes_data_in_IIM,_XMP,_and_Exif.jpg"
 
 // forEachBackend runs f as a subtest with the WASM backend and with the native
-// backend. The native subtest is skipped unless detectNative finds an exiftool
-// of minNativeVersion or later on PATH.
+// backend. The WASM subtest is skipped in a build with onlyExternalExifTool.
+// Unless detectNative finds an exiftool of minNativeVersion or later on PATH,
+// the native subtest is skipped, or fails in a build with onlyExternalExifTool,
+// which would otherwise test no backend.
 func forEachBackend(t *testing.T, f func(t *testing.T, b backendChoice)) {
 	t.Helper()
 	t.Run("wasm", func(t *testing.T) {
+		if !embedsWASM {
+			t.Skip("built with onlyExternalExifTool")
+		}
 		f(t, backendChoice{})
 	})
 	t.Run("native", func(t *testing.T) {
 		path, version, ok := detectNative()
 		if !ok {
-			t.Skipf("no exiftool %v or later on PATH", minNativeVersion)
+			if !embedsWASM {
+				t.Fatalf("no exiftool %.2f or later on PATH", minNativeVersion)
+			}
+			t.Skipf("no exiftool %.2f or later on PATH", minNativeVersion)
 		}
 		nativeexif.Exec = path
 		f(t, backendChoice{native: true, path: path, version: version})
@@ -61,17 +69,14 @@ func newJPEG(t *testing.T) string {
 // example "-EXIF:Make=Canon".
 func writeTags(t *testing.T, b backendChoice, path string, tags ...string) {
 	t.Helper()
-	vol := serverVolume()
 	s, err := newServer(b)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Shutdown()
-	operand := path
-	if !b.native {
-		if operand, err = wasmOperand(path, vol); err != nil {
-			t.Fatal(err)
-		}
+	operand, err := s.operand(path)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err = s.Command(append(append([]string{"-overwrite_original"}, tags...), operand)...); err != nil {
 		t.Fatalf("exiftool %q: %v", tags, err)
@@ -250,17 +255,20 @@ func TestShutdownIdle(t *testing.T) {
 }
 
 func TestClose(t *testing.T) {
-	e := New()
-	if _, err := e.Extract(t.Context(), newJPEG(t)); err != nil {
+	e, err := New()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Close(); err != nil {
+	if _, err = e.Extract(t.Context(), newJPEG(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if err := e.Close(); err != nil {
+	if err = e.Close(); err != nil {
 		t.Errorf("second Close: %v", err)
 	}
-	if _, err := e.Extract(t.Context(), newJPEG(t)); !errors.Is(err, ErrClosed) {
+	if _, err = e.Extract(t.Context(), newJPEG(t)); !errors.Is(err, ErrClosed) {
 		t.Errorf("Extract after Close = %v, want %v", err, ErrClosed)
 	}
 }

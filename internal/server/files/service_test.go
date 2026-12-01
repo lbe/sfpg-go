@@ -25,7 +25,10 @@ func discoveryFields(t *testing.T, fullPath string) (mtime, size int64) {
 // newTestExtractor returns a metadata.Extractor that the test closes.
 func newTestExtractor(t *testing.T) *metadata.Extractor {
 	t.Helper()
-	e := metadata.New()
+	e, err := metadata.New()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		if err := e.Close(); err != nil {
 			t.Errorf("extractor Close: %v", err)

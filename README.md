@@ -206,6 +206,17 @@ git config core.hooksPath .githooks
     go build -o sfpg-go .
     ```
 
+    The binary embeds a WebAssembly build of ExifTool, which makes it larger, and
+    compiling it needs about 8 GB of memory. To build without it, add the
+    `onlyExternalExifTool` tag. That binary needs `exiftool` 13.00 or later on
+    `PATH` and does not start without one:
+
+    ```shell
+    go build -tags onlyExternalExifTool -o sfpg-go .
+    ```
+
+    Releases include both builds; the second is named `sfpg-<os>-<arch>-os-exiftool`.
+
     b. **Set the session secret and run the binary:**
 
     ```shell
@@ -241,10 +252,11 @@ make bench  # Run benchmarks (single iteration)
 make bench5 # Run benchmarks (5 iterations)
 
 # Build and run
-make build        # Build the binary
-make build-assets # Build embedded CSS/JS assets
-make run          # Build and run the server
-make clean        # Remove build artifacts
+make build                  # Build the binary
+make build-os-exiftool-only # Build the binary without the embedded ExifTool
+make build-assets           # Build embedded CSS/JS assets
+make run                    # Build and run the server
+make clean                  # Remove build artifacts
 
 # Performance testing
 make perf-test-setup         # Set up performance test fixtures
@@ -575,7 +587,7 @@ The application is organized with a clear separation of concerns, with most of t
   - `gensyncpool`: Generic, type-safe `sync.Pool` wrappers with reset enforcement.
   - `getopt`: Parses and manages configuration from flags, environment variables, and config files.
   - `discovery`: Finds new and changed images and imports them: walk, disk backlog, workers, and run counters.
-  - `metadata`: EXIF, IPTC, and XMP extraction with ExifTool (go-exiftool-wasm). It uses a native `exiftool` 13.00 or later on `PATH` when one is installed, and the embedded WASM build otherwise. The executable must run in the server's environment: an ExifTool installed in a Perl `local::lib`, for example, needs `PERL5LIB` set there too. On Windows, the embedded WASM build reads only images on the same drive as the server's working directory. On every OS, it cannot read images under a top-level `bin`, `dev` or `lib` directory, such as `C:\dev\photos` or `/dev/photos`. If your images are in either place, install `exiftool` 13.00 or later on `PATH`.
+  - `metadata`: EXIF, IPTC, and XMP extraction with ExifTool (go-exiftool-wasm). It uses a native `exiftool` 13.00 or later on `PATH` when one is installed, and the embedded WASM build otherwise. A binary built with the `onlyExternalExifTool` tag has no embedded build and does not start without the native one. The executable must run in the server's environment: an ExifTool installed in a Perl `local::lib`, for example, needs `PERL5LIB` set there too. On Windows, the embedded WASM build reads only images on the same drive as the server's working directory. On every OS, it cannot read images under a top-level `bin`, `dev` or `lib` directory, such as `C:\dev\photos` or `/dev/photos`. If your images are in either place, install `exiftool` 13.00 or later on `PATH`.
   - `memlimit`: Sets the Go memory limit from RAM and sizes the discovery worker count.
   - `thumbnail`: Thumbnails, MD5, and perceptual hashes; reuses decode and scratch memory under shared budgets.
   - `multihandler`: Multi-handler structured logging (console + file).
@@ -604,4 +616,5 @@ The application is organized with a clear separation of concerns, with most of t
 sfpg-go is licensed under the [MIT License](LICENSE). The binary embeds ExifTool and
 the Perl interpreter, distributed under the Artistic License or the GNU General
 Public License, and zeroperl and the Wuffs image decoders under the MIT License;
-see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). A binary built with the
+`onlyExternalExifTool` tag embeds only the Wuffs decoders.

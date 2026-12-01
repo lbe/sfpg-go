@@ -29,9 +29,13 @@ import (
 var testExtractor *metadata.Extractor //nolint:gochecknoglobals // R9 allows unexported test-file identifiers; TestMain sets it once.
 
 func TestMain(m *testing.M) {
-	testExtractor = metadata.New()
+	var err error
+	if testExtractor, err = metadata.New(); err != nil {
+		fmt.Fprintf(os.Stderr, "create test extractor: %v\n", err)
+		os.Exit(1)
+	}
 	code := m.Run()
-	if err := testExtractor.Close(); err != nil {
+	if err = testExtractor.Close(); err != nil {
 		fmt.Fprintf(os.Stderr, "close test extractor: %v\n", err)
 	}
 	os.Exit(code)

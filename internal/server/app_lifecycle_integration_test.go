@@ -39,7 +39,9 @@ import (
 func createStartedApp(t testing.TB) *App {
 	t.Helper()
 	app := CreateApp(t)
-	app.Start(app.RuntimeManager.ctx, app.ConfigManager.Config, 1, 2, app.imagesDir, app.normalizedImagesDir, removeImagesDirPrefix, app.getRouter, app.GetHandlerQueries, app.GetETagVersion)
+	if err := app.Start(app.RuntimeManager.ctx, app.ConfigManager.Config, 1, 2, app.imagesDir, app.normalizedImagesDir, removeImagesDirPrefix, app.getRouter, app.GetHandlerQueries, app.GetETagVersion); err != nil {
+		t.Fatal(err)
+	}
 	app.RuntimeManager.poolDone = make(chan struct{})
 	app.SubsystemManager.StartPool(app.RuntimeManager.poolDone)
 	return app

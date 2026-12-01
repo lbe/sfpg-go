@@ -114,9 +114,9 @@ func (app *App) SetPreloadService(pm cachepreload.PreloadService) {
 }
 
 // Start creates all subsystems from config.
-func (app *App) Start(ctx context.Context, cfg *config.Config, minPoolWorkers, maxPoolWorkers int, imagesDir, normalizedImagesDir string, removeImagesDirPrefixFn func(string, string) (string, error), getRouter func() http.Handler, getHandlerQueries func(*dbconnpool.CpConn) interfaces.HandlerQueries, getETagVersion func() string) {
+func (app *App) Start(ctx context.Context, cfg *config.Config, minPoolWorkers, maxPoolWorkers int, imagesDir, normalizedImagesDir string, removeImagesDirPrefixFn func(string, string) (string, error), getRouter func() http.Handler, getHandlerQueries func(*dbconnpool.CpConn) interfaces.HandlerQueries, getETagVersion func() string) error {
 	stats := app.RuntimeManager.GalleryStats()
-	app.SubsystemManager.Start(ctx, cfg, minPoolWorkers, maxPoolWorkers, imagesDir, normalizedImagesDir, removeImagesDirPrefixFn, getRouter, getHandlerQueries, getETagVersion,
+	return app.SubsystemManager.Start(ctx, cfg, minPoolWorkers, maxPoolWorkers, imagesDir, normalizedImagesDir, removeImagesDirPrefixFn, getRouter, getHandlerQueries, getETagVersion,
 		func(d int) { stats.markRunning(int32(d)) }, stats.addFile)
 }
 

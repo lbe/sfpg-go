@@ -1,3 +1,5 @@
+//go:build !onlyExternalExifTool
+
 package metadata
 
 import "testing"

@@ -10,20 +10,23 @@ import (
 	"strings"
 	"time"
 
-	wasmexif "github.com/lbe/go-exiftool-wasm"
 	nativeexif "github.com/ncruces/go-exiftool"
 )
 
-// server is one ExifTool process, WASM or native.
+// server is one ExifTool process: the native exiftool, or the embedded WASM
+// build unless the binary is built with the onlyExternalExifTool tag.
 type server interface {
 	Command(arg ...string) ([]byte, error)
 	Shutdown() error
+	// operand returns the command-line operand that names the absolute path
+	// for this server.
+	operand(path string) (string, error)
+	// holdsPeak reports whether the server's memory grows to fit the largest
+	// file or result it has handled and never shrinks.
+	holdsPeak() bool
 }
 
-var (
-	_ server = (*wasmexif.Server)(nil)
-	_ server = nativeServer{}
-)
+var _ server = nativeServer{}
 
 // nativeServer is a native ExifTool server. Its Shutdown ignores the exit
 // status: ExifTool exits with status 1 when its last command failed, and
@@ -42,6 +45,23 @@ func (s nativeServer) Shutdown() error {
 	return err
 }
 
+// operand returns path: the native ExifTool reads host paths.
+func (nativeServer) operand(path string) (string, error) { return path, nil }
+
+// holdsPeak returns false: a native server's memory is in its own process.
+func (nativeServer) holdsPeak() bool { return false }
+
+// startNative starts a native ExifTool server.
+//
+//nolint:ireturn // R8: the server interface has two production implementations.
+func startNative() (server, error) {
+	s, err := nativeexif.NewServer()
+	if err != nil {
+		return nil, err
+	}
+	return nativeServer{s}, nil
+}
+
 // minNativeVersion is the oldest native ExifTool that is used.
 const minNativeVersion = 13.00
 
@@ -52,20 +72,16 @@ type backendChoice struct {
 	version string
 }
 
-// chooseBackend uses the native exiftool on PATH when it is recent enough,
-// and the WASM backend otherwise, and logs the choice.
-func chooseBackend() backendChoice {
+// chooseBackend uses the native exiftool on PATH when it is recent enough, and
+// logs the choice. Otherwise withoutNative decides.
+func chooseBackend() (backendChoice, error) {
 	path, version, ok := detectNative()
 	if !ok {
-		slog.Info("metadata backend", "backend", "wasm", "exiftool", path, "version", version)
-		if path != "" {
-			slog.Info("metadata: native exiftool not used", "path", path, "version", version, "min", minNativeVersion)
-		}
-		return backendChoice{}
+		return withoutNative(path, version)
 	}
 	nativeexif.Exec = path
 	slog.Info("metadata backend", "backend", "native", "exiftool", path, "version", version)
-	return backendChoice{native: true, path: path, version: version}
+	return backendChoice{native: true, path: path, version: version}, nil
 }
 
 // detectNative finds the exiftool on PATH and reads its version. path is empty
@@ -93,21 +109,3 @@ func detectNative() (path string, version string, ok bool) {
 // poolSize returns the most ExifTool servers, native or WASM, run at once:
 // one per three CPUs, from 2 to 4.
 func poolSize() int { return min(4, max(2, runtime.NumCPU()/3)) }
-
-// newServer starts an ExifTool server of the backend b.
-//
-//nolint:ireturn // R8: the server interface has two production implementations.
-func newServer(b backendChoice) (server, error) {
-	if b.native {
-		s, err := nativeexif.NewServer()
-		if err != nil {
-			return nil, err
-		}
-		return nativeServer{s}, nil
-	}
-	s, err := wasmexif.NewServer()
-	if err != nil {
-		return nil, err
-	}
-	return s, nil
-}

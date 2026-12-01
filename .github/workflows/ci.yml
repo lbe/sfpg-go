@@ -38,6 +38,13 @@ jobs:
           install-mode: goinstall
           args: --timeout=5m
 
+      - name: Run golangci-lint (onlyExternalExifTool)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.13.1
+          install-mode: goinstall
+          args: --timeout=5m --build-tags onlyExternalExifTool
+
       - name: Run Format Check
         run: make -C ${{ github.workspace }} format-check
 

@@ -102,7 +102,9 @@ func newUnitSubsystemManager(t *testing.T) *SubsystemManager {
 func startUnitSubsystemManager(t *testing.T, mgr *SubsystemManager, cfg *config.Config) {
 	t.Helper()
 	ctx := context.Background()
-	mgr.Start(ctx, cfg, 1, 2, "", "", nil, nil, nil, nil, nil, nil)
+	if err := mgr.Start(ctx, cfg, 1, 2, "", "", nil, nil, nil, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	// Close the discovery backlog when the test ends, so Windows can remove
 	// its files when the test does not call Shutdown. Closing it twice is safe.
 	discovery := mgr.discovery
@@ -241,7 +243,9 @@ func TestSubsystemManager_Start_PanicsOnEmptyDiscoveryDQueDirPath(t *testing.T) 
 					t.Errorf("panic value = %v, want %q", r, "main")
 				}
 			}()
-			mgr.Start(context.Background(), nil, 1, 2, "", "", nil, nil, nil, nil, nil, nil)
+			if err := mgr.Start(context.Background(), nil, 1, 2, "", "", nil, nil, nil, nil, nil, nil); err != nil {
+				t.Fatalf("Start = %v, want a panic", err)
+			}
 		})
 	}
 }

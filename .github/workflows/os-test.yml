@@ -68,6 +68,90 @@ jobs:
             ${{ steps.go-paths.outputs.mod }}
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+  # The build without the embedded ExifTool, against the current CPAN release
+  # of ExifTool, installed the same way on every OS.
+  test-os-exiftool:
+    name: Test os-exiftool (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      # This build does not compile zeroperl, so its Go cache has its own key
+      # and is never restored by the test job above.
+      - name: Set up Go
+        id: setup-go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.1"
+          cache: false
+
+      - name: Locate Go caches
+        id: go-paths
+        shell: bash
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go caches
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.mod }}
+          key: go-os-exiftool-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+
+      # The runner's Perl: system Perl on Linux and macOS, Strawberry Perl on
+      # Windows. cpm is tried first, and cpanm if cpm fails.
+      - name: Install ExifTool
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = Join-Path $env:RUNNER_TEMP 'exiftool'
+          try {
+            $cpm = Join-Path $env:RUNNER_TEMP 'cpm'
+            Invoke-WebRequest https://raw.githubusercontent.com/skaji/cpm/main/cpm -OutFile $cpm
+            perl $cpm install --show-build-log-on-failure -L $dir Image::ExifTool
+          } catch {
+            Write-Host "cpm failed: $_"
+            Write-Host 'Installing with cpanm'
+            $cpanm = Join-Path $env:RUNNER_TEMP 'cpanm'
+            Invoke-WebRequest https://cpanmin.us -OutFile $cpanm
+            perl $cpanm --notest -L $dir Image::ExifTool
+          }
+          Join-Path $dir 'bin' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "PERL5LIB=$(Join-Path $dir 'lib' 'perl5')" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Check ExifTool
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = (Get-Command exiftool).Source
+          $v = (& exiftool -ver).Trim()
+          Write-Host "exiftool $v at $exe"
+          if ([double]::Parse($v, [cultureinfo]::InvariantCulture) -lt 13.00) {
+            throw "exiftool $v is older than 13.00"
+          }
+
+      - name: Build
+        shell: bash
+        run: go build -tags onlyExternalExifTool -o "$RUNNER_TEMP/sfpg-os-exiftool" .
+
+      - name: Run Tests
+        shell: bash
+        run: go test -p 2 -tags "integration onlyExternalExifTool" ./...
+
   test-freebsd:
     name: Test (freebsd)
     runs-on: ubuntu-latest

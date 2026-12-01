@@ -1,7 +1,9 @@
 # Third-party notices
 
 sfpg-go is licensed under the [MIT License](LICENSE). Its binaries also embed the
-components below, which keep their own licenses.
+components below, which keep their own licenses. Binaries built with the
+`onlyExternalExifTool` tag (`sfpg-<os>-<arch>-os-exiftool` in releases) do not
+embed ExifTool, Perl or zeroperl; they run the `exiftool` installed on the system.
 
 ## ExifTool
 
