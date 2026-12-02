@@ -15,7 +15,8 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # A cold build on macOS, zeroperl included, takes about 40 minutes.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -28,25 +29,23 @@ jobs:
         with:
           submodules: recursive
 
+      # setup-go saves its cache only when the job succeeds; the steps below
+      # save it even when the job fails or times out, so the next run is warm.
       - name: Set up Go
         id: setup-go
         uses: actions/setup-go@v6
         with:
           go-version: "1.27.1"
-          # setup-go saves its cache only when the job succeeds; Windows saves
-          # its own below so failing runs still keep the build cache.
-          cache: ${{ runner.os != 'Windows' }}
+          cache: false
 
-      - name: Locate Go caches (Windows)
-        if: runner.os == 'Windows'
+      - name: Locate Go caches
         id: go-paths
         shell: bash
         run: |
           echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
           echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore Go caches (Windows)
-        if: runner.os == 'Windows'
+      - name: Restore Go caches
         id: go-cache
         uses: actions/cache/restore@v6
         with:
@@ -59,8 +58,8 @@ jobs:
         shell: bash
         run: go test -p 2 -tags integration ./...
 
-      - name: Save Go caches (Windows)
-        if: always() && runner.os == 'Windows' && steps.go-cache.outputs.cache-hit != 'true'
+      - name: Save Go caches
+        if: always() && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
