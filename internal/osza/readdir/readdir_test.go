@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"testing"
 
@@ -163,6 +164,28 @@ func TestReadDirNameBufOverflow(t *testing.T) {
 	}
 }
 
+// TestReadDirSmallNameBufNeverDropsEntries checks that a name buffer that
+// runs short makes ReadDir return ErrOverflow, never success with entries
+// missing. On Windows, a name that started with fewer than four bytes of the
+// buffer left was once skipped, along with every later entry.
+func TestReadDirSmallNameBufNeverDropsEntries(t *testing.T) {
+	want := []string{"a", "b", "c", "dd", "eee"}
+	root := setupDir(t, want, nil)
+	for size := 1; size <= 32; size++ {
+		entries := make([]readdir.Entry, 16)
+		n, err := readDirRoot(root, entries, make([]byte, size), make([]byte, 8192), testJoinBuf())
+		if errors.Is(err, readdir.ErrOverflow) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("nameBuf %d bytes: %v", size, err)
+		}
+		if got := names(entries[:n]); !slices.Equal(got, want) {
+			t.Errorf("nameBuf %d bytes: got %v with no error, want %v or ErrOverflow", size, got, want)
+		}
+	}
+}
+
 func TestReadDirUnicodeNames(t *testing.T) {
 	root := setupDir(t, []string{"héllo.txt", "日本語.txt"}, nil)
 	entries := make([]readdir.Entry, 8)
@@ -295,6 +318,9 @@ func TestReadDirCallerRetry(t *testing.T) {
 }
 
 func TestZeroAllocs(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip(`darwin syscall.ReadDirent allocates: Getdirentries calls openat(fd, ".")`)
+	}
 	root := setupDir(t, []string{"a", "b", "c"}, []string{"d"})
 	entries := make([]readdir.Entry, 16)
 	nameBuf := make([]byte, 4096)

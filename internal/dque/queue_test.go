@@ -599,6 +599,12 @@ func mustOpenQ[T any](t *testing.T, fn openFunc[T], dir, qName string, turbo boo
 	if err != nil {
 		t.Fatalf("Error creating/opening dque: %v", err)
 	}
+	// Windows cannot remove the test directory while segment files are open.
+	t.Cleanup(func() {
+		if err := q.Close(); err != nil && !errors.Is(err, dque.ErrQueueClosed) {
+			t.Errorf("Close failed: %v", err)
+		}
+	})
 	if turbo {
 		if err := q.TurboOn(); err != nil {
 			t.Fatalf("TurboOn failed: %v", err)

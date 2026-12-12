@@ -5,34 +5,29 @@
 //
 // Workers read dirWork only from a buffered dirCh. Subdirectories are enqueued on
 // an unbounded schedule FIFO (internal/queue.Queue[*dirWork]). One feeder goroutine
-// dequeues with DequeueWait, is the sole dirCh writer, and is the only caller of
-// pending.Add before each send. The coordinator waits on idleMu/idleCond until the
-// schedule queue is empty and processing and feeding atomics are zero, then
-// pending.Wait (serialized with feeder Add via pendingMu), stops the feeder,
-// closes dirCh, waits for workers, and closes results and errs.
+// dequeues with DequeueWait and is the sole dirCh writer. Each directory is counted
+// before enqueue until processing or discard finishes, including feeder-held and
+// buffered work. The coordinator waits for this count to reach zero or cancellation,
+// cancels and joins the feeder, drains queued work, closes dirCh, joins workers,
+// and closes results and errs.
 //
-// Visit tracking uses FNV-1a 128-bit hashes of canonical directory path bytes
-// (EvalSymlinks when needed) to avoid symlink loops. Hash collisions may silently
-// skip a directory (accepted policy).
+// Visit tracking uses FNV-1a 128-bit hashes of directory path bytes to avoid
+// symlink loops. The root is resolved with EvalSymlinks once, so directories below
+// it are keyed by their path without EvalSymlinks; symlinked directories are keyed
+// by their canonical path. Reported paths keep the root as given. Hash collisions
+// may silently skip a directory (accepted policy).
 //
-// # Filtering (pick one include mode)
+// # Filtering
 //
-//   - WithBasenameInclude: match entry basenames with zero-alloc suffix checks
-//     derived from the compiled regexp pattern (cached by pattern string). Use for
-//     production discovery walks (see files.WalkImageDir). Unsupported patterns
-//     panic when the option is applied.
-//   - WithRegexpInclude: match entry basenames with regexp.Regexp.Match (may
-//     allocate under load). Tests and patterns not supported by suffix derivation.
-//   - WithValidationFunc: custom filter on reported path bytes and fs.FileInfo.
-//
-// WithSizeNotZero drops zero-length files. WithRegexpExclude skips paths whose
-// reported path matches. Include options are mutually exclusive with each other
-// and with WithValidationFunc.
+// WithBasenameInclude matches entry basenames with zero-alloc suffix checks
+// derived from the compiled regexp pattern (cached by pattern string).
+// Unsupported patterns panic when the option is applied. WithSizeNotZero drops
+// zero-length files.
 //
 // WithDirEntCatalog: GetDirEntMapFunc runs before readDirAllFn per directory;
 // CheckIfFileModifiedFunc gates sendReported on PathHash keys from
 // HashPathBytes(entry.Name). Requires WithBasenameInclude and WithSizeNotZero.
-// Production discovery passes files.DiscoveryDirEntModifiedWithStats from WalkImageDir;
+// The discovery walk passes its per-file check;
 // unchanged files are dropped at walk time and never reach discovery workers.
 // FNV-128 key collisions may mis-skip files (accepted).
 //
@@ -40,14 +35,15 @@
 //
 // ParallelWalk returns buffered results and errs channels. Drain both until closed.
 // Walk errors are non-fatal; callers log or count them. Scheduled directory paths
-// are carried as owned []byte inside dirWork. ReportedFile.Path is a subslice of
-// the walk's WalkPathStore arena (symlink-aware reported path), plus mtime and size from stat.
+// are carried as owned []byte inside dirWork. ReportedFile.Path is a PathPool
+// buffer holding the symlink-aware reported path, plus mtime and size from stat.
 //
 // # Test seams
 //
 // Package vars evalSymlinksAt, oszaReadDir, readDirAllFn, fileInfoForDirEntryFn,
-// walkLstatAt, walkLstatPathLen, walkStatAt, walkStatPathLen, and walkLstatJoin default
-// to production implementations and may be overridden in tests.
+// walkLstatPathLen, and walkStatPathLen default to production implementations and
+// may be overridden in tests. Tests also set Walker.maxWorkers and
+// Walker.dirChCapacity directly.
 package parallelwalkdir
 
 import (
@@ -56,13 +52,13 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"os"
 	"regexp"
 	"regexp/syntax"
 	"runtime"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 
 	"github.com/lbe/sfpg-go/internal/gensyncpool"
@@ -76,6 +72,10 @@ const (
 	readDirScratchBytes     = 8192
 	maxReadDirEntries       = 1 << 20
 	maxReadDirNameBytes     = 64 << 20
+	// Grown entries/nameBuf above these sizes are dropped after each directory
+	// so an idle worker does not pin a huge listing's buffers until the walk ends.
+	retainReadDirEntries   = 4 * initialReadDirEntries
+	retainReadDirNameBytes = 4 * initialReadDirNameBytes
 )
 
 var (
@@ -84,35 +84,55 @@ var (
 	evalSymlinksAt           = defaultEvalSymlinksAt // hook: osza.EvalSymlinksAt
 	oszaReadDir              = osza.ReadDir          // hook: osza.ReadDir
 	readDirAllFn             = readDirAllFromPathBuf // hook: readDirAllFromPathBuf
-	walkLstatAt              = defaultWalkLstatAt
 	walkLstatPathLen         = defaultWalkLstatPathLen
-	walkStatAt               = defaultWalkStatAt
 	walkStatPathLen          = defaultWalkStatPathLen
-	walkLstatJoin            = defaultWalkLstatJoin
 )
 
 type basenameIncludeFunc func(name []byte) bool
 
 type dirWork struct {
-	current  []byte
+	// current is the path read: below the root it starts from the canonical root.
+	current []byte
+	// reported is the same directory under the root path as given to ParallelWalk.
 	reported []byte
 	// visitKey is HashPathBytes(work.current) at schedule time; used when EvalSymlinks
 	// is skipped so eval does not re-hash or canonicalize.
 	visitKey PathHash
+	// root marks the walk root, whose path processDir replaces with its canonical form.
+	root bool
 }
+
+// PathPool holds the buffers ReportedFile.Path comes in. A caller done with a
+// path returns it with PathPool.Put so the walk can reuse it.
+var PathPool = gensyncpool.New( //nolint:gochecknoglobals // shared with callers, who Put paths back directly.
+	func() *[]byte {
+		b := make([]byte, 0, 256)
+		return &b
+	},
+	func(b *[]byte) { *b = (*b)[:0] },
+)
 
 var dirWorkPool = gensyncpool.New(
 	func() *dirWork { return &dirWork{} },
-	func(d *dirWork) {
-		if d.current != nil {
-			d.current = d.current[:0]
-		}
-		if d.reported != nil {
-			d.reported = d.reported[:0]
-		}
-		d.visitKey = PathHash{}
-	},
+	resetDirWork,
 )
+
+// resetDirWork clears d for reuse and keeps its path buffers. A reported that
+// aliases current is dropped, so a later fill with different paths cannot write
+// reported over current.
+func resetDirWork(d *dirWork) {
+	if cap(d.current) > 0 && cap(d.reported) > 0 && &d.current[:1][0] == &d.reported[:1][0] {
+		d.reported = nil
+	}
+	if d.current != nil {
+		d.current = d.current[:0]
+	}
+	if d.reported != nil {
+		d.reported = d.reported[:0]
+	}
+	d.visitKey = PathHash{}
+	d.root = false
+}
 
 // Option configures a Walker.
 type Option func(*Walker)
@@ -131,19 +151,14 @@ type readDirBuffers struct {
 
 // ReportedFile is one file sent on the ParallelWalk results channel.
 type ReportedFile struct {
-	Path        []byte // Arena subslice from the walk's WalkPathStore; valid until store Reset or discard.
-	ModTimeUnix int64  // From the FileInfo used for filtering
+	Path        *[]byte // From PathPool; the receiver owns it and may return it with PathPool.Put.
+	ModTimeUnix int64   // From the FileInfo used for filtering
 	SizeBytes   int64
 }
 
-// WalkDirFunc decides inclusion from the reported path and FileInfo.
-// path is the reported path slice; valid only for the call; do not retain.
-// Mutually exclusive with WithRegexpInclude, WithBasenameInclude, and WithSizeNotZero.
-type WalkDirFunc func(path []byte, info fs.FileInfo) bool
-
 // Walker holds state for a parallel directory traversal: a fixed pool of worker
 // goroutines reading from dirCh, an unbounded schedule queue and feeder that is
-// the sole writer to dirCh, in-flight work accounting (pending), visited-path
+// the sole writer to dirCh, outstanding directory accounting, visited-path
 // loop detection, and result/error channels.
 type Walker struct {
 	results chan ReportedFile // Buffered channel of matching files with walk metadata.
@@ -154,52 +169,26 @@ type Walker struct {
 	visited map[PathHash]struct{}
 	ctx     context.Context // Cancellation; defaults to context.Background().
 
-	maxReportedFiles int64         // When > 0, stop the walk after this many results (benchmarks).
-	reportedSent     atomic.Uint64 // Reports emitted toward maxReportedFiles for the current walk.
-	stopWalk         context.CancelFunc
-	stopWalkOnce     sync.Once
+	// maxWorkers is the directory worker count when > 0. Tests in this package set
+	// it directly; production leaves it zero and workers() uses GOMAXPROCS(0).
+	maxWorkers int
 
-	maxWorkers int // Directory worker count when > 0; else workers() uses GOMAXPROCS(0).
+	// dirChCapacity is the dirCh buffer size when > 0. Tests in this package set it
+	// directly; production leaves it zero and the buffer is workers()*1024.
+	dirChCapacity int
 
-	dirChCapacity int // dirCh buffer size when > 0; else workers()*1024 (tests only).
-
-	includeRegex    *regexp.Regexp
 	basenameInclude basenameIncludeFunc
-	excludeRegex    *regexp.Regexp
 	sizeNotZero     bool
-	validationFunc  WalkDirFunc
-
-	hasIncludeRegex    bool
-	hasBasenameInclude bool
-	hasSizeNotZero     bool
-	hasValidationFunc  bool
 
 	getDirEntMap        GetDirEntMapFunc
 	checkIfFileModified CheckIfFileModifiedFunc
 	hasDirEntCatalog    bool
-
-	pathStore *WalkPathStore // Bump arena for reported paths; default created in ParallelWalk when nil.
 }
 
 // ParallelWalk traverses rootPath. The returned channels are read-only; both close
-// when the walk finishes. The same Walker may be reused for another walk.
-//
-// WithMaxReportedFiles wraps the walk context in a cancel func; reaching the limit
-// cancels further scheduling.
+// when the walk finishes. The visited set is not cleared between calls, so create
+// a new Walker for each walk.
 func (w *Walker) ParallelWalk(rootPath string) (<-chan ReportedFile, <-chan error) {
-	parentCtx := w.ctx
-	walkCtx := parentCtx
-	if w.maxReportedFiles > 0 {
-		walkCtx, w.stopWalk = context.WithCancel(parentCtx)
-	}
-	w.ctx = walkCtx
-	w.reportedSent.Store(0)
-
-	if w.pathStore == nil {
-		w.pathStore = NewWalkPathStore()
-	}
-	w.pathStore.Reset()
-
 	n := w.workers()
 	dirChCap := n * 1024
 	if w.dirChCapacity > 0 {
@@ -207,178 +196,106 @@ func (w *Walker) ParallelWalk(rootPath string) (<-chan ReportedFile, <-chan erro
 	}
 	dirCh := make(chan *dirWork, dirChCap)
 
-	var pending sync.WaitGroup
-	var pendingMu sync.Mutex // Serializes feeder Add with coordinator Wait (race-free at zero).
 	var workerWg sync.WaitGroup
 	var feederWg sync.WaitGroup
 
 	dirQueue := queue.NewQueue[*dirWork](64)
-	var processing atomic.Int32
-	var feeding atomic.Int32
-	var stopFeeder atomic.Bool
+	feederCtx, stopFeeder := context.WithCancel(w.ctx)
 
 	var idleMu sync.Mutex
 	idleCond := sync.NewCond(&idleMu)
-	idleBroadcast := func() {
+	var outstanding int
+	var stopping bool
+	finish := func(work *dirWork) {
+		dirWorkPool.Put(work)
 		idleMu.Lock()
-		idleCond.Broadcast()
+		outstanding--
+		if outstanding == 0 {
+			idleCond.Broadcast()
+		}
 		idleMu.Unlock()
 	}
 
-	push := func(work *dirWork) bool {
-		if stopFeeder.Load() {
-			dirWorkPool.Put(work)
-			return false
-		}
-		if err := dirQueue.Enqueue(work); err != nil {
-			dirWorkPool.Put(work)
-			return false
-		}
-		idleBroadcast()
-		return true
-	}
-
 	schedule := func(work *dirWork) {
-		if w.ctx.Err() != nil {
+		idleMu.Lock()
+		defer idleMu.Unlock()
+		if stopping || w.ctx.Err() != nil {
 			dirWorkPool.Put(work)
 			return
 		}
-		push(work)
-	}
-
-	endProcessing := func() {
-		processing.Add(-1)
-		idleBroadcast()
-	}
-
-	endFeeding := func() {
-		feeding.Add(-1)
-		idleBroadcast()
-	}
-
-	stopFeederNow := func() {
-		stopFeeder.Store(true)
-		dirQueue.BroadcastWaiters()
-		idleBroadcast()
-	}
-
-	dropQueued := func() {
-		for {
-			work, err := dirQueue.Dequeue()
-			if errors.Is(err, queue.ErrEmptyQueue) {
-				break
-			}
-			if err != nil {
-				break
-			}
+		outstanding++
+		if err := dirQueue.Enqueue(work); err != nil {
+			outstanding--
 			dirWorkPool.Put(work)
+			if outstanding == 0 {
+				idleCond.Broadcast()
+			}
 		}
-		idleBroadcast()
-	}
-
-	scheduleQuiescent := func() bool {
-		return dirQueue.IsEmpty() && processing.Load() == 0 && feeding.Load() == 0
 	}
 
 	for range n {
 		workerWg.Go(func() {
 			dirBufs := newReadDirBuffers()
 			for work := range dirCh {
-				processing.Add(1)
 				w.processDir(work, schedule, dirBufs)
-				dirWorkPool.Put(work)
-				endProcessing()
-				pending.Done()
+				dirBufs.trim()
+				finish(work)
 			}
 		})
 	}
 
 	feederWg.Go(func() {
 		for {
-			if stopFeeder.Load() {
-				return
-			}
-			work, err := dirQueue.DequeueWait(w.ctx)
+			work, err := dirQueue.DequeueWait(feederCtx)
 			if err != nil {
-				if w.ctx.Err() != nil {
-					return
-				}
-				if errors.Is(err, queue.ErrClosedQueue) {
-					return
-				}
 				if errors.Is(err, queue.ErrEmptyQueue) {
-					if stopFeeder.Load() {
-						return
-					}
 					continue
 				}
 				return
 			}
-			if stopFeeder.Load() {
-				dirWorkPool.Put(work)
+			if feederCtx.Err() != nil {
+				finish(work)
 				return
 			}
-			feeding.Add(1)
-			idleBroadcast()
-			pendingMu.Lock()
-			pending.Add(1)
-			pendingMu.Unlock()
 			select {
 			case dirCh <- work:
-				endFeeding()
-			case <-w.ctx.Done():
-				endFeeding()
-				pending.Done()
-				dirWorkPool.Put(work)
+			case <-feederCtx.Done():
+				finish(work)
 				return
 			}
 		}
 	})
 
 	go func() {
-		defer func() {
-			w.ctx = parentCtx
-			w.stopWalk = nil
-			w.stopWalkOnce = sync.Once{}
-		}()
-
 		root := cloneStringPath(rootPath)
 		dw := dirWorkPool.Get()
 		dw.current = root
 		dw.reported = root
-		dw.visitKey = HashPathBytes([]byte(rootPath))
-		push(dw)
+		dw.root = true
+		schedule(dw)
 
-		for w.ctx.Err() == nil {
+		stopWake := context.AfterFunc(w.ctx, func() {
 			idleMu.Lock()
-			for (!dirQueue.IsEmpty() || processing.Load() != 0 || feeding.Load() != 0) && w.ctx.Err() == nil {
-				idleCond.Wait()
-			}
+			idleCond.Broadcast()
 			idleMu.Unlock()
-
-			if w.ctx.Err() != nil {
-				break
-			}
-
-			pendingMu.Lock()
-			pending.Wait()
-			pendingMu.Unlock()
-
-			if scheduleQuiescent() {
-				break
-			}
+		})
+		idleMu.Lock()
+		for outstanding != 0 && w.ctx.Err() == nil {
+			idleCond.Wait()
 		}
+		stopping = true
+		idleMu.Unlock()
+		stopWake()
 
-		if w.ctx.Err() != nil {
-			dropQueued()
-		}
-
-		stopFeederNow()
+		stopFeeder()
 		feederWg.Wait()
-
-		pendingMu.Lock()
-		pending.Wait()
-		pendingMu.Unlock()
+		for {
+			work, err := dirQueue.Dequeue()
+			if err != nil {
+				break
+			}
+			finish(work)
+		}
 		close(dirCh)
 		workerWg.Wait()
 		close(w.results)
@@ -388,27 +305,22 @@ func (w *Walker) ParallelWalk(rootPath string) (<-chan ReportedFile, <-chan erro
 	return w.results, w.errs
 }
 
-func (w *Walker) acquireReportSlot() bool {
-	for {
-		n := w.reportedSent.Load()
-		if n >= uint64(w.maxReportedFiles) {
-			return false
-		}
-		if w.reportedSent.CompareAndSwap(n, n+1) {
-			return true
-		}
+// sendErr sends err on errs unless the walk is cancelled. It reports whether
+// err was sent; an error that arrives after cancellation is dropped.
+func (w *Walker) sendErr(err error) bool {
+	if w.ctx.Err() != nil {
+		return false
+	}
+	select {
+	case w.errs <- err:
+		return true
+	case <-w.ctx.Done():
+		return false
 	}
 }
 
 func (w *Walker) filterAndReportFile(reportedBuf []byte, reportedLen int, info fs.FileInfo, includeMatched bool, entMap map[PathHash]DirEntState, catalogBasename []byte) {
-	if w.validationFunc != nil {
-		if w.validationFunc(reportedBuf[:reportedLen], info) {
-			w.sendReported(reportedBuf, reportedLen, info)
-		}
-		return
-	}
-
-	if !includeMatched && w.usesIncludeFilter() && !w.includeBasenameMatchesBytes(basenameInBuf(reportedBuf, reportedLen)) {
+	if !includeMatched && w.basenameInclude != nil && !w.basenameInclude(basenameInBuf(reportedBuf, reportedLen)) {
 		return
 	}
 
@@ -425,10 +337,7 @@ func (w *Walker) filterAndReportFile(reportedBuf []byte, reportedLen int, info f
 		state, inMap := entMap[h]
 		modified, err := w.checkIfFileModified(catalogBasename, info, state, inMap)
 		if err != nil {
-			select {
-			case w.errs <- err:
-			case <-w.ctx.Done():
-			}
+			w.sendErr(err)
 			return
 		}
 		if !modified {
@@ -437,16 +346,6 @@ func (w *Walker) filterAndReportFile(reportedBuf []byte, reportedLen int, info f
 	}
 
 	w.sendReported(reportedBuf, reportedLen, info)
-}
-
-func (w *Walker) includeBasenameMatchesBytes(name []byte) bool {
-	if w.hasBasenameInclude {
-		return w.basenameInclude(name)
-	}
-	if !w.hasIncludeRegex {
-		return true
-	}
-	return w.includeRegex.Match(name)
 }
 
 func (w *Walker) processDir(work *dirWork, schedule func(*dirWork), dirBufs *readDirBuffers) {
@@ -462,30 +361,27 @@ func (w *Walker) processDir(work *dirWork, schedule func(*dirWork), dirBufs *rea
 
 	dirLen, err := writePathBytes(dirBufs.pathBuf, work.current)
 	if err != nil {
-		select {
-		case w.errs <- &fs.PathError{Op: "ReadDir", Path: string(work.current), Err: err}:
-		case <-w.ctx.Done():
-		}
+		w.sendErr(&fs.PathError{Op: "ReadDir", Path: string(work.reported), Err: err})
 		return
 	}
 	reportedLen, err := writePathBytes(dirBufs.reportedBuf, work.reported)
 	if err != nil {
-		select {
-		case w.errs <- &fs.PathError{Op: "ReadDir", Path: string(work.current), Err: err}:
-		case <-w.ctx.Done():
-		}
+		w.sendErr(&fs.PathError{Op: "ReadDir", Path: string(work.reported), Err: err})
 		return
 	}
 
-	visitHash, loopGuard, err := evalDirRealPath(work, dirBufs, dirLen)
+	var visitHash PathHash
+	var loopGuard bool
+	if work.root {
+		dirLen, visitHash, err = resolveRoot(dirBufs, dirLen)
+	} else {
+		visitHash, loopGuard, err = evalDirRealPath(work.visitKey, dirBufs, dirLen)
+	}
 	if err != nil {
 		if w.ctx.Err() == nil {
 			slog.Error("EvalSymlinks error", "currentPath", string(work.current), "err", err)
 		}
-		select {
-		case w.errs <- &fs.PathError{Op: "EvalSymlinks", Path: string(work.current), Err: err}:
-		case <-w.ctx.Done():
-		}
+		w.sendErr(&fs.PathError{Op: "EvalSymlinks", Path: string(work.reported), Err: err})
 		return
 	}
 
@@ -503,18 +399,11 @@ func (w *Walker) processDir(work *dirWork, schedule func(*dirWork), dirBufs *rea
 	w.visited[visitHash] = struct{}{}
 	w.mu.Unlock()
 
-	if w.excludeRegex != nil && w.excludeRegex.Match(work.reported) {
-		return
-	}
-
 	var entMap map[PathHash]DirEntState
 	if w.hasDirEntCatalog {
 		entMap, err = w.getDirEntMap(w.ctx, work.reported)
 		if err != nil {
-			select {
-			case w.errs <- err:
-			case <-w.ctx.Done():
-			}
+			w.sendErr(err)
 			return
 		}
 	}
@@ -530,10 +419,7 @@ func (w *Walker) processDir(work *dirWork, schedule func(*dirWork), dirBufs *rea
 			w.filterAndReportFile(dirBufs.reportedBuf, reportedLen, info, false, entMap, fileBasename)
 			return
 		}
-		select {
-		case w.errs <- &fs.PathError{Op: "ReadDir", Path: materializeString(dirBufs.pathBuf, dirLen), Err: err}:
-		case <-w.ctx.Done():
-		}
+		w.sendErr(&fs.PathError{Op: "ReadDir", Path: materializeString(dirBufs.reportedBuf, reportedLen), Err: err})
 		return
 	}
 
@@ -541,7 +427,7 @@ func (w *Walker) processDir(work *dirWork, schedule func(*dirWork), dirBufs *rea
 		return
 	}
 
-	splitReported := !bytes.Equal(work.current, work.reported)
+	splitReported := !bytes.Equal(dirBufs.pathBuf[:dirLen], dirBufs.reportedBuf[:reportedLen])
 
 	for i := range n {
 		if w.ctx.Err() != nil {
@@ -553,9 +439,7 @@ func (w *Walker) processDir(work *dirWork, schedule func(*dirWork), dirBufs *rea
 		var segErr error
 		dirBufs.pathBuf, pathEnd, segErr = appendPathSegment(dirBufs.pathBuf, dirLen, entry.Name)
 		if segErr != nil {
-			select {
-			case w.errs <- &fs.PathError{Op: "Stat", Path: materializeString(dirBufs.pathBuf, pathEnd), Err: segErr}:
-			case <-w.ctx.Done():
+			if !w.sendErr(&fs.PathError{Op: "Stat", Path: materializeString(dirBufs.pathBuf, pathEnd), Err: segErr}) {
 				return
 			}
 			continue
@@ -564,19 +448,13 @@ func (w *Walker) processDir(work *dirWork, schedule func(*dirWork), dirBufs *rea
 		if splitReported {
 			dirBufs.reportedBuf, reportedEnd, segErr = appendPathSegment(dirBufs.reportedBuf, reportedLen, entry.Name)
 			if segErr != nil {
-				select {
-				case w.errs <- &fs.PathError{Op: "Stat", Path: materializeString(dirBufs.pathBuf, pathEnd), Err: segErr}:
-				case <-w.ctx.Done():
+				if !w.sendErr(&fs.PathError{Op: "Stat", Path: materializeString(dirBufs.pathBuf, pathEnd), Err: segErr}) {
 					return
 				}
 				continue
 			}
 		} else {
 			copy(dirBufs.reportedBuf[dirLen:pathEnd], dirBufs.pathBuf[dirLen:pathEnd])
-		}
-
-		if w.excludeRegex != nil && w.excludeRegex.Match(dirBufs.reportedBuf[:reportedEnd]) {
-			continue
 		}
 
 		if entry.Type()&fs.ModeSymlink != 0 {
@@ -594,15 +472,13 @@ func (w *Walker) processDir(work *dirWork, schedule func(*dirWork), dirBufs *rea
 			continue
 		}
 
-		if w.usesIncludeFilter() && !w.includeBasenameMatchesBytes(entry.Name) {
+		if w.basenameInclude != nil && !w.basenameInclude(entry.Name) {
 			continue
 		}
 
 		info, statErr := fileInfoForDirEntry(dirBufs, entry)
 		if statErr != nil {
-			select {
-			case w.errs <- &fs.PathError{Op: "Stat", Path: materializeString(dirBufs.pathBuf, pathEnd), Err: statErr}:
-			case <-w.ctx.Done():
+			if !w.sendErr(&fs.PathError{Op: "Stat", Path: materializeString(dirBufs.reportedBuf, reportedEnd), Err: statErr}) {
 				return
 			}
 			continue
@@ -612,41 +488,18 @@ func (w *Walker) processDir(work *dirWork, schedule func(*dirWork), dirBufs *rea
 }
 
 func (w *Walker) sendReported(reportedBuf []byte, reportedLen int, info fs.FileInfo) {
-	if w.maxReportedFiles > 0 && !w.acquireReportSlot() {
-		w.requestWalkStop()
-		return
-	}
-
-	if w.pathStore == nil {
-		w.pathStore = NewWalkPathStore()
-	}
+	path := PathPool.Get()
+	*path = append(*path, reportedBuf[:reportedLen]...)
 	rf := ReportedFile{
-		Path:        w.pathStore.AppendPath(reportedBuf, reportedLen),
+		Path:        path,
 		ModTimeUnix: info.ModTime().Unix(),
 		SizeBytes:   info.Size(),
 	}
 	select {
 	case w.results <- rf:
 	case <-w.ctx.Done():
-		return
+		PathPool.Put(path)
 	}
-
-	if w.maxReportedFiles > 0 && int64(w.reportedSent.Load()) >= w.maxReportedFiles {
-		w.requestWalkStop()
-	}
-}
-
-func (w *Walker) usesIncludeFilter() bool {
-	return w.hasIncludeRegex || w.hasBasenameInclude
-}
-
-func (w *Walker) requestWalkStop() {
-	if w.stopWalk == nil {
-		return
-	}
-	w.stopWalkOnce.Do(func() {
-		w.stopWalk()
-	})
 }
 
 func (w *Walker) workers() int {
@@ -659,19 +512,17 @@ func (w *Walker) workers() int {
 // WithBasenameInclude matches file basenames with suffix checks derived from r.
 // Patterns must be an anchored alternation of literal suffix fragments (see
 // basenameSuffixesFromPattern); derivation is verified against r at build time.
-// Mutually exclusive with WithRegexpInclude and WithValidationFunc.
 func WithBasenameInclude(r *regexp.Regexp) Option {
 	return func(w *Walker) {
 		w.basenameInclude = basenameIncludeForRegexp(r)
-		w.hasBasenameInclude = true
 	}
 }
 
-// NewWalker creates a Walker and applies options. Default worker count is
-// runtime.GOMAXPROCS(0) when WithMaxWorkers is unset or <= 0.
+// NewWalker creates a Walker and applies options. The worker count defaults to
+// runtime.GOMAXPROCS(0).
 //
-// Panics if include options conflict: WithValidationFunc with any other filter
-// option, or both WithRegexpInclude and WithBasenameInclude.
+// Panics when WithDirEntCatalog is incomplete or lacks WithBasenameInclude or
+// WithSizeNotZero.
 func NewWalker(opts ...Option) *Walker {
 	w := &Walker{
 		results: make(chan ReportedFile, 100),
@@ -687,13 +538,6 @@ func NewWalker(opts ...Option) *Walker {
 		w.ctx = context.Background()
 	}
 
-	if w.hasValidationFunc && (w.hasIncludeRegex || w.hasBasenameInclude || w.hasSizeNotZero) {
-		panic("WithValidationFunc is mutually exclusive with WithRegexpInclude, WithBasenameInclude, and WithSizeNotZero")
-	}
-	if w.hasIncludeRegex && w.hasBasenameInclude {
-		panic("WithRegexpInclude is mutually exclusive with WithBasenameInclude")
-	}
-
 	hasGet := w.getDirEntMap != nil
 	hasCheck := w.checkIfFileModified != nil
 	if hasGet != hasCheck {
@@ -701,16 +545,10 @@ func NewWalker(opts ...Option) *Walker {
 	}
 	if hasGet {
 		w.hasDirEntCatalog = true
-		if w.hasIncludeRegex {
-			panic("parallelwalkdir: WithDirEntCatalog is mutually exclusive with WithRegexpInclude")
-		}
-		if w.hasValidationFunc {
-			panic("parallelwalkdir: WithDirEntCatalog is mutually exclusive with WithValidationFunc")
-		}
-		if !w.hasBasenameInclude {
+		if w.basenameInclude == nil {
 			panic("parallelwalkdir: WithDirEntCatalog requires WithBasenameInclude")
 		}
-		if !w.hasSizeNotZero {
+		if !w.sizeNotZero {
 			panic("parallelwalkdir: WithDirEntCatalog requires WithSizeNotZero")
 		}
 	}
@@ -722,75 +560,16 @@ func NewWalker(opts ...Option) *Walker {
 // without feeding queued work that was not yet sent on dirCh; workers and
 // schedule submit paths exit as soon as practical; results and errs close after
 // workers finish.
-// WithWalkPathStore sets the bump arena for reported paths. When unset,
-// ParallelWalk allocates a default store for the Walker.
-func WithWalkPathStore(store *WalkPathStore) Option {
-	return func(w *Walker) {
-		w.pathStore = store
-	}
-}
-
 func WithContext(ctx context.Context) Option {
 	return func(w *Walker) {
 		w.ctx = ctx
 	}
 }
 
-// WithDirChCapacity sets the buffered dirCh capacity. Zero uses workers()*1024.
-// Values > 0 set an exact buffer size (tests only; production does not set this).
-func WithDirChCapacity(n int) Option {
-	return func(w *Walker) {
-		w.dirChCapacity = n
-	}
-}
-
-// WithMaxWorkers sets the number of directory worker goroutines. Values <= 0 use
-// runtime.GOMAXPROCS(0). Intended for tests; production discovery does not set this.
-func WithMaxWorkers(n int) Option {
-	return func(w *Walker) {
-		w.maxWorkers = n
-	}
-}
-
-// WithRegexpExclude skips directory entries whose reported path matches r.
-// Applied to both files and directories before descent.
-func WithRegexpExclude(r *regexp.Regexp) Option {
-	return func(w *Walker) {
-		w.excludeRegex = r
-	}
-}
-
-// WithRegexpInclude limits files to those whose basename matches r via Match.
-// Mutually exclusive with WithBasenameInclude and WithValidationFunc.
-func WithRegexpInclude(r *regexp.Regexp) Option {
-	return func(w *Walker) {
-		w.includeRegex = r
-		w.hasIncludeRegex = true
-	}
-}
-
-// WithMaxReportedFiles stops the walk after n matching files are sent on results.
-// Intended for benchmarks and sampling; production discovery does not set this.
-func WithMaxReportedFiles(n int64) Option {
-	return func(w *Walker) {
-		w.maxReportedFiles = n
-	}
-}
-
-// WithSizeNotZero excludes zero-length files. Mutually exclusive with WithValidationFunc.
+// WithSizeNotZero excludes zero-length files.
 func WithSizeNotZero() Option {
 	return func(w *Walker) {
 		w.sizeNotZero = true
-		w.hasSizeNotZero = true
-	}
-}
-
-// WithValidationFunc supplies custom file filtering on reported path bytes.
-// Mutually exclusive with WithRegexpInclude, WithBasenameInclude, and WithSizeNotZero.
-func WithValidationFunc(vf WalkDirFunc) Option {
-	return func(w *Walker) {
-		w.validationFunc = vf
-		w.hasValidationFunc = true
 	}
 }
 
@@ -821,7 +600,7 @@ func appendPathSegment(buf []byte, baseLen int, name []byte) ([]byte, int, error
 	if len(buf) < need {
 		buf = buf[:need]
 	}
-	buf[baseLen] = '/'
+	buf[baseLen] = os.PathSeparator
 	copy(buf[baseLen+1:need], name)
 	return buf, need, nil
 }
@@ -907,28 +686,6 @@ func defaultFileInfoForDirEntry(bufs *readDirBuffers, entry *osza.Entry) (fs.Fil
 	return entry.Info(bufs.joinBuf)
 }
 
-func defaultWalkLstatAt(bufs *readDirBuffers, path string) (fs.FileInfo, error) {
-	pathLen, err := writePathBuf(bufs.pathBuf, path)
-	if err != nil {
-		return nil, err
-	}
-	if err := osza.LstatAt(bufs.pathBuf, pathLen, &bufs.meta); err != nil {
-		return nil, err
-	}
-	return &bufs.meta, nil
-}
-
-func defaultWalkStatAt(bufs *readDirBuffers, path string) (fs.FileInfo, error) {
-	pathLen, err := writePathBuf(bufs.pathBuf, path)
-	if err != nil {
-		return nil, err
-	}
-	if err := osza.StatAt(bufs.pathBuf, pathLen, &bufs.meta); err != nil {
-		return nil, err
-	}
-	return &bufs.meta, nil
-}
-
 func defaultWalkLstatPathLen(bufs *readDirBuffers, pathLen int) (fs.FileInfo, error) {
 	if err := osza.LstatAt(bufs.pathBuf, pathLen, &bufs.meta); err != nil {
 		return nil, err
@@ -938,21 +695,6 @@ func defaultWalkLstatPathLen(bufs *readDirBuffers, pathLen int) (fs.FileInfo, er
 
 func defaultWalkStatPathLen(bufs *readDirBuffers, pathLen int) (fs.FileInfo, error) {
 	if err := osza.StatAt(bufs.pathBuf, pathLen, &bufs.meta); err != nil {
-		return nil, err
-	}
-	return &bufs.meta, nil
-}
-
-func defaultWalkLstatJoin(bufs *readDirBuffers, parentPath string, name []byte) (fs.FileInfo, error) {
-	parentLen := len(parentPath)
-	nameLen := len(name)
-	need := parentLen + 1 + nameLen + 1
-	if len(bufs.joinBuf) < need {
-		return nil, syscall.ENAMETOOLONG
-	}
-	copy(bufs.joinBuf[:parentLen], parentPath)
-	copy(bufs.joinBuf[parentLen:parentLen+nameLen], name)
-	if err := osza.LstatJoin(bufs.joinBuf, parentLen, nameLen, &bufs.meta); err != nil {
 		return nil, err
 	}
 	return &bufs.meta, nil
@@ -1065,28 +807,38 @@ func evalSymlinksCanonical(bufs *readDirBuffers, pathLen int) (canonicalLen int,
 	}
 }
 
-// evalDirRealPath returns the visit map key and whether to check visited before
-// descent (symlink alias or canonical path differs from work.current). When current
-// and reported paths match and current is not a symlink, EvalSymlinks is skipped.
-func evalDirRealPath(work *dirWork, bufs *readDirBuffers, dirLen int) (PathHash, bool, error) {
-	if !bytes.Equal(work.current, work.reported) {
-		canonicalLen, err := evalSymlinksCanonical(bufs, dirLen)
-		if err != nil {
-			return PathHash{}, false, err
-		}
-		canonical := bufs.evalDest[:canonicalLen]
-		return HashPathBytes(canonical), !bytes.Equal(work.current, canonical), nil
-	}
+// evalDirRealPath returns the visit map key for the directory at
+// bufs.pathBuf[:dirLen] and whether to check visited before descent. A directory
+// that is not a symlink is keyed by visitKey without EvalSymlinks. A symlinked
+// directory is keyed by its canonical path; loopGuard reports whether that
+// differs from the path read.
+func evalDirRealPath(visitKey PathHash, bufs *readDirBuffers, dirLen int) (PathHash, bool, error) {
 	info, err := walkLstatPathLen(bufs, dirLen)
 	if err == nil && info.Mode()&fs.ModeSymlink == 0 {
-		return work.visitKey, false, nil
+		return visitKey, false, nil
 	}
 	canonicalLen, err := evalSymlinksCanonical(bufs, dirLen)
 	if err != nil {
 		return PathHash{}, false, err
 	}
 	canonical := bufs.evalDest[:canonicalLen]
-	return HashPathBytes(canonical), !bytes.Equal(work.current, canonical), nil
+	return HashPathBytes(canonical), !bytes.Equal(bufs.pathBuf[:dirLen], canonical), nil
+}
+
+// resolveRoot replaces the root path in bufs.pathBuf[:dirLen] with its canonical
+// form and returns its length and visit key. Directories below the root are then
+// keyed by canonical paths that match the target of a symlink back into the tree,
+// even when an ancestor of the root is a symlink.
+func resolveRoot(bufs *readDirBuffers, dirLen int) (int, PathHash, error) {
+	canonicalLen, err := evalSymlinksCanonical(bufs, dirLen)
+	if err != nil {
+		return 0, PathHash{}, err
+	}
+	n, err := writePathBytes(bufs.pathBuf, bufs.evalDest[:canonicalLen])
+	if err != nil {
+		return 0, PathHash{}, err
+	}
+	return n, HashPathBytes(bufs.pathBuf[:n]), nil
 }
 
 func basenameInBuf(buf []byte, n int) []byte {
@@ -1095,7 +847,7 @@ func basenameInBuf(buf []byte, n int) []byte {
 	}
 	start := 0
 	for i := range n {
-		if buf[i] == '/' {
+		if os.IsPathSeparator(buf[i]) {
 			start = i + 1
 		}
 	}
@@ -1167,6 +919,16 @@ func newReadDirBuffers() *readDirBuffers {
 		b.scratch = make([]byte, readDirScratchBytes)
 	}
 	return b
+}
+
+// trim replaces entries and nameBuf with initial-sized buffers when either has
+// grown past the retain thresholds. Other buffers are left unchanged.
+func (b *readDirBuffers) trim() {
+	if len(b.entries) <= retainReadDirEntries && len(b.nameBuf) <= retainReadDirNameBytes {
+		return
+	}
+	b.entries = make([]osza.Entry, initialReadDirEntries)
+	b.nameBuf = make([]byte, initialReadDirNameBytes)
 }
 
 func readDirAllFromPathBuf(b *readDirBuffers, dirLen int) (n int, outLen int, err error) {
@@ -1269,13 +1031,4 @@ func unwrapSyntaxGroup(re *syntax.Regexp) *syntax.Regexp {
 			return re
 		}
 	}
-}
-
-func writePathBuf(buf []byte, path string) (int, error) {
-	n := len(path)
-	if n == 0 || n >= len(buf) {
-		return 0, syscall.EINVAL
-	}
-	copy(buf[:n], path)
-	return n, nil
 }

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
-	"path/filepath"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -70,7 +70,6 @@ var (
 	serverShutdownTemplate          *template.Template
 	discoveryStartedTemplate        *template.Template
 	cacheBatchLoadStartedTemplate   *template.Template
-	shutdownModalTemplate           *template.Template
 	themeModalTemplate              *template.Template
 	aboutModalTemplate              *template.Template
 	funcMap                         template.FuncMap
@@ -117,10 +116,11 @@ func cacheBatchLoadDonePercent(cbl metrics.CacheBatchLoadMetrics, gs any) int {
 	return pct
 }
 
-// basenameWithoutExt extracts the filename from a path and removes its extension.
+// basenameWithoutExt extracts the filename from a slash-separated gallery path
+// and removes its extension.
 func basenameWithoutExt(fullPath string) string {
-	fileNameWithExt := filepath.Base(fullPath)
-	ext := filepath.Ext(fileNameWithExt)
+	fileNameWithExt := path.Base(fullPath)
+	ext := path.Ext(fileNameWithExt)
 	if ext == "" {
 		return fileNameWithExt
 	}
@@ -148,7 +148,7 @@ func ParseTemplates(templateFS fs.FS) (err error) {
 	}()
 
 	funcMap = template.FuncMap{
-		"basename":           filepath.Base,
+		"basename":           path.Base,
 		"basenameWithoutExt": basenameWithoutExt,
 		"plus": func(a, b int) int {
 			return a + b
@@ -343,9 +343,6 @@ func ParseTemplates(templateFS fs.FS) (err error) {
 
 	cacheBatchLoadStartedTemplate = template.Must(template.New("cache-batch-load-started.html.tmpl").Funcs(funcMap).
 		ParseFS(templateFS, "templates/cache-batch-load-started.html.tmpl"))
-
-	shutdownModalTemplate = template.Must(template.New("shutdown-modal.html.tmpl").Funcs(funcMap).
-		ParseFS(templateFS, "templates/shutdown-modal.html.tmpl"))
 
 	themeModalTemplate = template.Must(template.New("theme-modal.html.tmpl").Funcs(funcMap).
 		ParseFS(templateFS, "templates/theme-modal.html.tmpl"))

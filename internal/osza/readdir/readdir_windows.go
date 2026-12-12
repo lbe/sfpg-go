@@ -47,8 +47,13 @@ func readDir(dirPathBuf []byte, dirLen int, entries []Entry, nameBuf, _, _ []byt
 	n, used := 0, 0
 	for {
 		name, ok := utf16ToBuf(fd.FileName[:], nameBuf[used:])
-		if !(len(name) == 0 || bytes.Equal(name, nameDot) || bytes.Equal(name, nameDotDot)) {
-			if !ok || n >= len(entries) {
+		// Check ok first: a name cut short by a full nameBuf can be empty or
+		// "." and would otherwise be skipped as if it were not there.
+		if !ok {
+			return n, errOverflow
+		}
+		if len(name) != 0 && !bytes.Equal(name, nameDot) && !bytes.Equal(name, nameDotDot) {
+			if n >= len(entries) {
 				return n, errOverflow
 			}
 			used += len(name)

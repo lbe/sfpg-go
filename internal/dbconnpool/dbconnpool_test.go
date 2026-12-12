@@ -372,9 +372,10 @@ func TestGet_RetryOnBadIdleConnection(t *testing.T) {
 
 	ctx := context.Background()
 	config := Config{
-		DriverName:     "sqlite3",
-		MaxConnections: 2,
-		ThumbsDBPath:   thumbsDBPath,
+		DriverName:           "sqlite3",
+		MaxConnections:       2,
+		ThumbsDBPath:         thumbsDBPath,
+		HealthCheckThreshold: -1, // ping on every Get
 	}
 	pool, err := NewDbSQLConnPool(ctx, dbPath, config)
 	if err != nil {
@@ -391,9 +392,14 @@ func TestGet_RetryOnBadIdleConnection(t *testing.T) {
 	}
 	pool.Put(cpc)
 
+	// The ping fails. Get closes the bad connection, which finalizes its
+	// statements, and returns a new one.
 	got, err := pool.Get()
 	if err != nil {
 		t.Fatalf("Get after bad idle: %v", err)
+	}
+	if got == cpc {
+		t.Error("Get returned the connection that failed its ping")
 	}
 	pool.Put(got)
 }
@@ -1135,7 +1141,7 @@ func TestConcurrency(t *testing.T) {
 				for range iterations {
 					cpc, err := pool.Get()
 					if err != nil {
-						if !errors.Is(err, ErrConnectionUnavailable) && !errors.Is(err, ErrPoolClosed) {
+						if !errors.Is(err, ErrPoolClosed) {
 							select {
 							case errChan <- err:
 							default:
@@ -1791,6 +1797,9 @@ func TestNewCpConn_AttachError(t *testing.T) {
 }
 
 func TestNewCpConn_ThumbsPragmasError(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("Skipping permission test as root, which bypasses permissions")
+	}
 	dbPath, thumbsDBPath, cleanup := setupTestDB(t)
 	defer cleanup()
 
@@ -2064,7 +2073,16 @@ func TestPut_DoneChannelDuringShutdown(t *testing.T) {
 		t.Fatalf("failed to create pool A: %v", err)
 	}
 	setPoolShutdownWaitForTest(t, poolA, testShutdownWait)
-	// Intentionally no defer Close; we close the done channel directly.
+	// The test closes poolA.done directly, so poolA.Close would panic. Close
+	// poolA's connections and database here instead.
+	defer func() {
+		for len(poolA.connections) > 0 {
+			_ = (<-poolA.connections).Close()
+		}
+		if closeErr := poolA.pool.Close(); closeErr != nil {
+			t.Errorf("close pool A database: %v", closeErr)
+		}
+	}()
 
 	// Fill poolA's channel with both of its connections.
 	cpcA1, err := poolA.Get()

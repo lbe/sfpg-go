@@ -16,7 +16,6 @@ import (
 	"github.com/lbe/sfpg-go/internal/dbconnpool"
 	"github.com/lbe/sfpg-go/internal/gallerydb"
 	"github.com/lbe/sfpg-go/internal/scheduler"
-	"github.com/lbe/sfpg-go/internal/server/database"
 	"github.com/lbe/sfpg-go/internal/server/handlerqueriesfake"
 	"github.com/lbe/sfpg-go/internal/server/interfaces"
 )
@@ -25,13 +24,7 @@ import (
 // schedules preloads for both /info/image/{id} and /lightbox/{id} for each image.
 func TestFolderPreloadTask_ImagesPreloadInfoAndLightbox(t *testing.T) {
 	ctx := context.Background()
-	tempDir := t.TempDir()
-	_, dbRwPool, dbRoPool, err := database.Setup(ctx, tempDir, nil)
-	if err != nil {
-		t.Fatalf("database setup: %v", err)
-	}
-	defer dbRwPool.Close()
-	defer dbRoPool.Close()
+	_, dbRoPool := newTestPools(t)
 
 	// One image schedules exactly two routes: /info/image/42 and /lightbox/42.
 	const wantRequests = 2
@@ -76,7 +69,7 @@ func TestFolderPreloadTask_ImagesPreloadInfoAndLightbox(t *testing.T) {
 		GetQueries: func(*dbconnpool.CpConn) interfaces.HandlerQueries { return mock },
 	}
 
-	err = task.Run(ctx)
+	err := task.Run(ctx)
 	if err != nil {
 		t.Fatalf("FolderPreloadTask.Run: %v", err)
 	}
@@ -115,13 +108,7 @@ func TestFolderPreloadTask_ImagesPreloadInfoAndLightbox(t *testing.T) {
 // cache entries are skipped (not preloaded) to avoid unnecessary HTTP requests.
 func TestFolderPreloadTask_SkipsAlreadyCachedRoutes(t *testing.T) {
 	ctx := context.Background()
-	tempDir := t.TempDir()
-	_, dbRwPool, dbRoPool, err := database.Setup(ctx, tempDir, nil)
-	if err != nil {
-		t.Fatalf("database setup: %v", err)
-	}
-	defer dbRwPool.Close()
-	defer dbRoPool.Close()
+	dbRwPool, dbRoPool := newTestPools(t)
 
 	// /info/image/42 is skipped at schedule time (cache entry exists), so the
 	// handler is expected to see exactly one request: /lightbox/42.
@@ -167,7 +154,7 @@ func TestFolderPreloadTask_SkipsAlreadyCachedRoutes(t *testing.T) {
 		ExpiresAt:     sql.NullInt64{Int64: now + 3600, Valid: true},
 	}
 	if storeErr := cachelite.StoreCacheEntry(ctx, dbRwPool, cachedEntry); storeErr != nil {
-		t.Fatalf("failed to store cache entry: %v", err)
+		t.Fatalf("failed to store cache entry: %v", storeErr)
 	}
 
 	sched := scheduler.NewScheduler(4)
@@ -193,7 +180,7 @@ func TestFolderPreloadTask_SkipsAlreadyCachedRoutes(t *testing.T) {
 		GetQueries: func(*dbconnpool.CpConn) interfaces.HandlerQueries { return mock },
 	}
 
-	err = task.Run(ctx)
+	err := task.Run(ctx)
 	if err != nil {
 		t.Fatalf("FolderPreloadTask.Run: %v", err)
 	}
@@ -248,19 +235,12 @@ func TestIsCacheablePath(t *testing.T) {
 }
 
 func TestFolderPreloadTask_Run_DbPoolGetError(t *testing.T) {
-	origGet := dbPoolGetFn
-	origPut := dbPoolPutFn
-	defer func() {
-		dbPoolGetFn = origGet
-		dbPoolPutFn = origPut
-	}()
-
-	dbPoolGetFn = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
+	task := &FolderPreloadTask{DBRoPool: &dbconnpool.DbSQLConnPool{}}
+	task.testSeams.PoolGet = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
 		return nil, errors.New("pool closed")
 	}
-	dbPoolPutFn = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
+	task.testSeams.PoolPut = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
 
-	task := &FolderPreloadTask{DBRoPool: &dbconnpool.DbSQLConnPool{}}
 	err := task.Run(context.Background())
 	if err == nil {
 		t.Fatal("expected error from Run")
@@ -271,29 +251,20 @@ func TestFolderPreloadTask_Run_DbPoolGetError(t *testing.T) {
 }
 
 func TestFolderPreloadTask_Run_GetRoutesError(t *testing.T) {
-	origGet := dbPoolGetFn
-	origPut := dbPoolPutFn
-	origRoutes := getPreloadRoutesByFolderIDFn
-	defer func() {
-		dbPoolGetFn = origGet
-		dbPoolPutFn = origPut
-		getPreloadRoutesByFolderIDFn = origRoutes
-	}()
-
-	dbPoolGetFn = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
-		return &dbconnpool.CpConn{}, nil
-	}
-	dbPoolPutFn = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
-	getPreloadRoutesByFolderIDFn = func(_ interfaces.HandlerQueries, _ context.Context, _ int64) ([]string, error) {
-		return nil, errors.New("query denied")
-	}
-
 	task := &FolderPreloadTask{
 		DBRoPool: &dbconnpool.DbSQLConnPool{},
 		GetQueries: func(*dbconnpool.CpConn) interfaces.HandlerQueries {
 			return &handlerqueriesfake.Fake{}
 		},
 	}
+	task.testSeams.PoolGet = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
+		return &dbconnpool.CpConn{}, nil
+	}
+	task.testSeams.PoolPut = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
+	task.testSeams.GetPreloadRoutes = func(_ interfaces.HandlerQueries, _ context.Context, _ int64) ([]string, error) {
+		return nil, errors.New("query denied")
+	}
+
 	err := task.Run(context.Background())
 	if err == nil {
 		t.Fatal("expected error from Run")
@@ -304,40 +275,6 @@ func TestFolderPreloadTask_Run_GetRoutesError(t *testing.T) {
 }
 
 func TestFolderPreloadTask_Run_EmptyPathSkipped(t *testing.T) {
-	origGet := dbPoolGetFn
-	origPut := dbPoolPutFn
-	origRoutes := getPreloadRoutesByFolderIDFn
-	origCache := httpCacheExistsByKeyFn
-	origAdd := folderSchedulerAddTaskFn
-	defer func() {
-		dbPoolGetFn = origGet
-		dbPoolPutFn = origPut
-		getPreloadRoutesByFolderIDFn = origRoutes
-		httpCacheExistsByKeyFn = origCache
-		folderSchedulerAddTaskFn = origAdd
-	}()
-
-	dbPoolGetFn = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
-		return &dbconnpool.CpConn{}, nil
-	}
-	dbPoolPutFn = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
-	getPreloadRoutesByFolderIDFn = func(_ interfaces.HandlerQueries, _ context.Context, _ int64) ([]string, error) {
-		return []string{"", "/gallery/1"}, nil
-	}
-	httpCacheExistsByKeyFn = func(_ *gallerydb.CustomQueries, _ context.Context, _ string) (bool, error) {
-		return false, nil
-	}
-
-	var scheduledPaths []string
-	folderSchedulerAddTaskFn = func(_ *scheduler.Scheduler, task scheduler.Task, _ scheduler.ExecutionMode, _ time.Time) (string, error) {
-		pt, ok := task.(*PreloadTask)
-		if !ok {
-			t.Fatalf("expected *PreloadTask, got %T", task)
-		}
-		scheduledPaths = append(scheduledPaths, pt.Path)
-		return "task-id", nil
-	}
-
 	task := &FolderPreloadTask{
 		DBRoPool:        &dbconnpool.DbSQLConnPool{},
 		CacheableRoutes: []string{"/gallery/"},
@@ -347,6 +284,26 @@ func TestFolderPreloadTask_Run_EmptyPathSkipped(t *testing.T) {
 		GetQueries: func(*dbconnpool.CpConn) interfaces.HandlerQueries {
 			return &handlerqueriesfake.Fake{}
 		},
+	}
+	task.testSeams.PoolGet = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
+		return &dbconnpool.CpConn{}, nil
+	}
+	task.testSeams.PoolPut = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
+	task.testSeams.GetPreloadRoutes = func(_ interfaces.HandlerQueries, _ context.Context, _ int64) ([]string, error) {
+		return []string{"", "/gallery/1"}, nil
+	}
+	task.testSeams.CacheExists = func(_ *gallerydb.CustomQueries, _ context.Context, _ string) (bool, error) {
+		return false, nil
+	}
+
+	var scheduledPaths []string
+	task.testSeams.SchedulerAddTask = func(_ *scheduler.Scheduler, task scheduler.Task, _ scheduler.ExecutionMode, _ time.Time) (string, error) {
+		pt, ok := task.(*PreloadTask)
+		if !ok {
+			t.Fatalf("expected *PreloadTask, got %T", task)
+		}
+		scheduledPaths = append(scheduledPaths, pt.Path)
+		return "task-id", nil
 	}
 
 	err := task.Run(context.Background())
@@ -360,40 +317,6 @@ func TestFolderPreloadTask_Run_EmptyPathSkipped(t *testing.T) {
 }
 
 func TestFolderPreloadTask_Run_NonCacheablePathSkipped(t *testing.T) {
-	origGet := dbPoolGetFn
-	origPut := dbPoolPutFn
-	origRoutes := getPreloadRoutesByFolderIDFn
-	origCache := httpCacheExistsByKeyFn
-	origAdd := folderSchedulerAddTaskFn
-	defer func() {
-		dbPoolGetFn = origGet
-		dbPoolPutFn = origPut
-		getPreloadRoutesByFolderIDFn = origRoutes
-		httpCacheExistsByKeyFn = origCache
-		folderSchedulerAddTaskFn = origAdd
-	}()
-
-	dbPoolGetFn = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
-		return &dbconnpool.CpConn{}, nil
-	}
-	dbPoolPutFn = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
-	getPreloadRoutesByFolderIDFn = func(_ interfaces.HandlerQueries, _ context.Context, _ int64) ([]string, error) {
-		return []string{"/admin/1", "/gallery/1"}, nil
-	}
-	httpCacheExistsByKeyFn = func(_ *gallerydb.CustomQueries, _ context.Context, _ string) (bool, error) {
-		return false, nil
-	}
-
-	var scheduledPaths []string
-	folderSchedulerAddTaskFn = func(_ *scheduler.Scheduler, task scheduler.Task, _ scheduler.ExecutionMode, _ time.Time) (string, error) {
-		pt, ok := task.(*PreloadTask)
-		if !ok {
-			t.Fatalf("expected *PreloadTask, got %T", task)
-		}
-		scheduledPaths = append(scheduledPaths, pt.Path)
-		return "task-id", nil
-	}
-
 	task := &FolderPreloadTask{
 		DBRoPool:        &dbconnpool.DbSQLConnPool{},
 		CacheableRoutes: []string{"/gallery/"},
@@ -403,6 +326,26 @@ func TestFolderPreloadTask_Run_NonCacheablePathSkipped(t *testing.T) {
 		GetQueries: func(*dbconnpool.CpConn) interfaces.HandlerQueries {
 			return &handlerqueriesfake.Fake{}
 		},
+	}
+	task.testSeams.PoolGet = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
+		return &dbconnpool.CpConn{}, nil
+	}
+	task.testSeams.PoolPut = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
+	task.testSeams.GetPreloadRoutes = func(_ interfaces.HandlerQueries, _ context.Context, _ int64) ([]string, error) {
+		return []string{"/admin/1", "/gallery/1"}, nil
+	}
+	task.testSeams.CacheExists = func(_ *gallerydb.CustomQueries, _ context.Context, _ string) (bool, error) {
+		return false, nil
+	}
+
+	var scheduledPaths []string
+	task.testSeams.SchedulerAddTask = func(_ *scheduler.Scheduler, task scheduler.Task, _ scheduler.ExecutionMode, _ time.Time) (string, error) {
+		pt, ok := task.(*PreloadTask)
+		if !ok {
+			t.Fatalf("expected *PreloadTask, got %T", task)
+		}
+		scheduledPaths = append(scheduledPaths, pt.Path)
+		return "task-id", nil
 	}
 
 	err := task.Run(context.Background())
@@ -416,33 +359,6 @@ func TestFolderPreloadTask_Run_NonCacheablePathSkipped(t *testing.T) {
 }
 
 func TestFolderPreloadTask_Run_ScheduleAddTaskError(t *testing.T) {
-	origGet := dbPoolGetFn
-	origPut := dbPoolPutFn
-	origRoutes := getPreloadRoutesByFolderIDFn
-	origCache := httpCacheExistsByKeyFn
-	origAdd := folderSchedulerAddTaskFn
-	defer func() {
-		dbPoolGetFn = origGet
-		dbPoolPutFn = origPut
-		getPreloadRoutesByFolderIDFn = origRoutes
-		httpCacheExistsByKeyFn = origCache
-		folderSchedulerAddTaskFn = origAdd
-	}()
-
-	dbPoolGetFn = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
-		return &dbconnpool.CpConn{}, nil
-	}
-	dbPoolPutFn = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
-	getPreloadRoutesByFolderIDFn = func(_ interfaces.HandlerQueries, _ context.Context, _ int64) ([]string, error) {
-		return []string{"/gallery/1"}, nil
-	}
-	httpCacheExistsByKeyFn = func(_ *gallerydb.CustomQueries, _ context.Context, _ string) (bool, error) {
-		return false, nil
-	}
-	folderSchedulerAddTaskFn = func(_ *scheduler.Scheduler, _ scheduler.Task, _ scheduler.ExecutionMode, _ time.Time) (string, error) {
-		return "", errors.New("scheduler full")
-	}
-
 	tt := &TaskTracker{}
 	task := &FolderPreloadTask{
 		DBRoPool:        &dbconnpool.DbSQLConnPool{},
@@ -453,6 +369,19 @@ func TestFolderPreloadTask_Run_ScheduleAddTaskError(t *testing.T) {
 		GetQueries: func(*dbconnpool.CpConn) interfaces.HandlerQueries {
 			return &handlerqueriesfake.Fake{}
 		},
+	}
+	task.testSeams.PoolGet = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
+		return &dbconnpool.CpConn{}, nil
+	}
+	task.testSeams.PoolPut = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
+	task.testSeams.GetPreloadRoutes = func(_ interfaces.HandlerQueries, _ context.Context, _ int64) ([]string, error) {
+		return []string{"/gallery/1"}, nil
+	}
+	task.testSeams.CacheExists = func(_ *gallerydb.CustomQueries, _ context.Context, _ string) (bool, error) {
+		return false, nil
+	}
+	task.testSeams.SchedulerAddTask = func(_ *scheduler.Scheduler, _ scheduler.Task, _ scheduler.ExecutionMode, _ time.Time) (string, error) {
+		return "", errors.New("scheduler full")
 	}
 
 	err := task.Run(context.Background())
@@ -467,40 +396,6 @@ func TestFolderPreloadTask_Run_ScheduleAddTaskError(t *testing.T) {
 }
 
 func TestFolderPreloadTask_Run_AlreadyCachedSkip(t *testing.T) {
-	origGet := dbPoolGetFn
-	origPut := dbPoolPutFn
-	origRoutes := getPreloadRoutesByFolderIDFn
-	origCache := httpCacheExistsByKeyFn
-	origAdd := folderSchedulerAddTaskFn
-	defer func() {
-		dbPoolGetFn = origGet
-		dbPoolPutFn = origPut
-		getPreloadRoutesByFolderIDFn = origRoutes
-		httpCacheExistsByKeyFn = origCache
-		folderSchedulerAddTaskFn = origAdd
-	}()
-
-	dbPoolGetFn = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
-		return &dbconnpool.CpConn{}, nil
-	}
-	dbPoolPutFn = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
-	getPreloadRoutesByFolderIDFn = func(_ interfaces.HandlerQueries, _ context.Context, _ int64) ([]string, error) {
-		return []string{"/info/image/1"}, nil
-	}
-	httpCacheExistsByKeyFn = func(_ *gallerydb.CustomQueries, _ context.Context, _ string) (bool, error) {
-		return true, nil
-	}
-
-	var scheduledPaths []string
-	folderSchedulerAddTaskFn = func(_ *scheduler.Scheduler, task scheduler.Task, _ scheduler.ExecutionMode, _ time.Time) (string, error) {
-		pt, ok := task.(*PreloadTask)
-		if !ok {
-			t.Fatalf("expected *PreloadTask, got %T", task)
-		}
-		scheduledPaths = append(scheduledPaths, pt.Path)
-		return "task-id", nil
-	}
-
 	metrics := &PreloadMetrics{}
 	task := &FolderPreloadTask{
 		DBRoPool:        &dbconnpool.DbSQLConnPool{},
@@ -512,6 +407,26 @@ func TestFolderPreloadTask_Run_AlreadyCachedSkip(t *testing.T) {
 		GetQueries: func(*dbconnpool.CpConn) interfaces.HandlerQueries {
 			return &handlerqueriesfake.Fake{}
 		},
+	}
+	task.testSeams.PoolGet = func(_ *dbconnpool.DbSQLConnPool) (*dbconnpool.CpConn, error) {
+		return &dbconnpool.CpConn{}, nil
+	}
+	task.testSeams.PoolPut = func(_ *dbconnpool.DbSQLConnPool, _ *dbconnpool.CpConn) {}
+	task.testSeams.GetPreloadRoutes = func(_ interfaces.HandlerQueries, _ context.Context, _ int64) ([]string, error) {
+		return []string{"/info/image/1"}, nil
+	}
+	task.testSeams.CacheExists = func(_ *gallerydb.CustomQueries, _ context.Context, _ string) (bool, error) {
+		return true, nil
+	}
+
+	var scheduledPaths []string
+	task.testSeams.SchedulerAddTask = func(_ *scheduler.Scheduler, task scheduler.Task, _ scheduler.ExecutionMode, _ time.Time) (string, error) {
+		pt, ok := task.(*PreloadTask)
+		if !ok {
+			t.Fatalf("expected *PreloadTask, got %T", task)
+		}
+		scheduledPaths = append(scheduledPaths, pt.Path)
+		return "task-id", nil
 	}
 
 	err := task.Run(context.Background())

@@ -19,7 +19,7 @@ func TestGetLastKnownGoodDiff_NoConfig(t *testing.T) {
 }
 
 func TestPreviewImport_InvalidYAML(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateConfigDir(t)
 	cfg := DefaultConfig()
 	_, err := cfg.PreviewImport("listener-port: [")
 	if err == nil {
@@ -59,7 +59,7 @@ func TestImportFromYAML(t *testing.T) {
 }
 
 func TestPreviewImportAndLastKnownGoodDiff(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateConfigDir(t)
 	cfg := DefaultConfig()
 	preview, err := cfg.PreviewImport("log-level: warn\n")
 	if err != nil {

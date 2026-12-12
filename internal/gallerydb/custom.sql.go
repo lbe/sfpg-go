@@ -31,19 +31,24 @@ type CustomQuerier interface {
 	GetPreloadRoutesByFolderID(ctx context.Context, parent_id sql.NullInt64) ([]string, error)
 	GetThumbnailBlobDataByID(ctx context.Context, thumbnailID int64) ([]byte, error)
 	UpsertThumbnailBlob(ctx context.Context, arg UpsertThumbnailBlobParams) error
-	// QueryFilesForFolderIndexRebuild streams every folder-bearing file ordered so
-	// Go can compute per-folder navigation columns in one pass. It reads the files
-	// table (which exists at pool init), so it is prepared at PrepareCustomQueries.
-	QueryFilesForFolderIndexRebuild(ctx context.Context) (*sql.Rows, error)
-	// CountFilesForFolderIndexRebuild returns the number of folder-bearing files
-	// (same WHERE as the stream) so the rebuild can pre-size its pairs slice. It
+	// QueryFilesForFolderIndexRebuild streams folder-bearing files with folder_id >
+	// afterFolderID, ordered so Go can compute per-folder navigation columns. The
+	// rebuild reads one chunk per call, resuming after its last complete folder. It
 	// reads the files table (which exists at pool init), so it is prepared at
 	// PrepareCustomQueries.
-	CountFilesForFolderIndexRebuild(ctx context.Context) (int64, error)
+	QueryFilesForFolderIndexRebuild(ctx context.Context, afterFolderID int64) (*sql.Rows, error)
 	// InsertFileFolderIndexNewRows bulk-inserts rows into file_folder_index_new. The
 	// dest table is runtime CloneEmpty, so the INSERT is prepared on the batcher
 	// transaction, not at pool Prepare. It requires WithTx (a non-nil tx).
 	InsertFileFolderIndexNewRows(ctx context.Context, rows []InsertFileFolderIndexNewParams) error
+	// CopyFileFolderIndexNewRange copies the file_folder_index rows with file_id
+	// in (after, through] whose folder is not in the JSON array exclude into
+	// file_folder_index_new. It requires WithTx.
+	CopyFileFolderIndexNewRange(ctx context.Context, after, through int64, exclude string) error
+	// InsertFileFolderIndexNewFolders computes into file_folder_index_new the rows
+	// of the folders in the JSON array folders from their files with id up to
+	// through. It requires WithTx.
+	InsertFileFolderIndexNewFolders(ctx context.Context, folders string, through int64) error
 	// FileFolderIndexNewExists reports whether the file_folder_index_new dest table
 	// exists without executing an INSERT and without aborting the caller's tx when
 	// the table is missing. Used by the writebatcher flush to skip index rows only.
@@ -67,10 +72,6 @@ type CustomQueries struct {
 	// It reads the files table (exists at pool init), so it is prepared at
 	// PrepareCustomQueries, unlike the dest INSERT below.
 	queryFilesForFolderIndexRebuildStmt *sql.Stmt
-	// countFilesForFolderIndexRebuildStmt counts folder-bearing files for the
-	// folder-index rebuild pairs slice cap. It reads the files table (exists at
-	// pool init), so it is prepared at PrepareCustomQueries.
-	countFilesForFolderIndexRebuildStmt *sql.Stmt
 }
 
 // Ensure CustomQueries implements CustomQuerier.
@@ -86,19 +87,47 @@ func NewCustomQueries(db DBTX) *CustomQueries {
 
 var ct_prepares atomic.Int64
 
-// PrepareCustomQueries prepares both the sqlc-generated statements and custom
-// statements, returning a fully initialized CustomQueries object. It also attaches
-// the thumbnail blob database for multi-database transaction consistency.
-func PrepareCustomQueries(ctx context.Context, db DBTX) (*CustomQueries, error) {
+// recordingDBTX is a DBTX that keeps each statement prepared through it.
+type recordingDBTX struct {
+	DBTX
+	stmts []*sql.Stmt
+}
+
+func (r *recordingDBTX) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	s, err := r.DBTX.PrepareContext(ctx, query)
+	if err == nil {
+		r.stmts = append(r.stmts, s)
+	}
+	return s, err
+}
+
+// PrepareCustomQueries prepares the sqlc-generated statements and the custom
+// statements on db and returns them as a CustomQueries. Statements that read
+// the thumbs schema need db to have the thumbnail database attached as
+// "thumbs"; dbconnpool attaches it to each connection.
+//
+// If a statement fails to prepare, PrepareCustomQueries closes the statements
+// it already prepared. SQLite cannot close a connection, or release its
+// database files, while the connection has unfinalized statements.
+func PrepareCustomQueries(ctx context.Context, db DBTX) (_ *CustomQueries, err error) {
 	cq := &CustomQueries{
 		Queries: &Queries{db: db},
 	}
+	prepared := &recordingDBTX{DBTX: db}
+	defer func() {
+		if err != nil {
+			for _, s := range prepared.stmts {
+				_ = s.Close()
+			}
+		}
+	}()
 
 	// Prepare sqlc's statements
-	queries, err := Prepare(ctx, db)
+	queries, err := Prepare(ctx, prepared)
 	if err != nil {
 		return nil, err
 	}
+	queries.db = db // run unprepared queries on db itself, not the recorder
 	cq.Queries = queries
 
 	// Attach the thumbnail blob database schema for cross-DB consistency.
@@ -108,35 +137,32 @@ func PrepareCustomQueries(ctx context.Context, db DBTX) (*CustomQueries, error) 
 	_ = db // Placeholder for future ATTACH logic if needed in PrepareContext
 
 	// Prepare all custom statements
-	if cq.getBatchLoadTargetsStmt, err = prepareContextFn(ctx, db, getBatchLoadTargets); err != nil {
+	if cq.getBatchLoadTargetsStmt, err = prepareContextFn(ctx, prepared, getBatchLoadTargets); err != nil {
 		return nil, fmt.Errorf("error preparing query GetBatchLoadTargets: %w", err)
 	}
-	if cq.getFileViewRowsByFolderIDStmt, err = prepareContextFn(ctx, db, getFileViewRowsByFolderID); err != nil {
+	if cq.getFileViewRowsByFolderIDStmt, err = prepareContextFn(ctx, prepared, getFileViewRowsByFolderID); err != nil {
 		return nil, fmt.Errorf("error preparing query GetFileViewRowsByFolderID: %w", err)
 	}
-	if cq.getFileViewRowsByFolderPathStmt, err = prepareContextFn(ctx, db, getFileViewRowsByFolderPath); err != nil {
+	if cq.getFileViewRowsByFolderPathStmt, err = prepareContextFn(ctx, prepared, getFileViewRowsByFolderPath); err != nil {
 		return nil, fmt.Errorf("error preparing query GetFileViewRowsByFolderPath: %w", err)
 	}
-	if cq.getFolderViewThumbnailBlobDataByPathStmt, err = prepareContextFn(ctx, db, getFolderViewThumbnailBlobDataByPath); err != nil {
+	if cq.getFolderViewThumbnailBlobDataByPathStmt, err = prepareContextFn(ctx, prepared, getFolderViewThumbnailBlobDataByPath); err != nil {
 		return nil, fmt.Errorf("error preparing query GetFolderViewThumbnailBlobDataByPath: %w", err)
 	}
-	if cq.getPreloadRoutesByFolderIDStmt, err = prepareContextFn(ctx, db, getPreloadRoutesByFolderID); err != nil {
+	if cq.getPreloadRoutesByFolderIDStmt, err = prepareContextFn(ctx, prepared, getPreloadRoutesByFolderID); err != nil {
 		return nil, fmt.Errorf("error preparing query GetPreloadRoutesByFolderID: %w", err)
 	}
-	if cq.getThumbnailBlobDataByIDStmt, err = prepareContextFn(ctx, db, getThumbnailBlobDataByID); err != nil {
+	if cq.getThumbnailBlobDataByIDStmt, err = prepareContextFn(ctx, prepared, getThumbnailBlobDataByID); err != nil {
 		return nil, fmt.Errorf("error preparing query GetThumbnailBlobDataByID: %w", err)
 	}
-	if cq.upsertThumbnailBlobStmt, err = prepareContextFn(ctx, db, upsertThumbnailBlob); err != nil {
+	if cq.upsertThumbnailBlobStmt, err = prepareContextFn(ctx, prepared, upsertThumbnailBlob); err != nil {
 		return nil, fmt.Errorf("error preparing query UpsertThumbnailBlob: %w", err)
 	}
 	// Prepared at pool init because the files table exists then. The dest INSERT
 	// (file_folder_index_new) is NOT prepared here because that table is runtime
 	// CloneEmpty and would not yet exist.
-	if cq.queryFilesForFolderIndexRebuildStmt, err = prepareContextFn(ctx, db, stripSQLComments(sqlcqueries.QueryFilesForFolderIndexRebuildSQL())); err != nil {
+	if cq.queryFilesForFolderIndexRebuildStmt, err = prepareContextFn(ctx, prepared, stripSQLComments(sqlcqueries.QueryFilesForFolderIndexRebuildSQL())); err != nil {
 		return nil, fmt.Errorf("error preparing query QueryFilesForFolderIndexRebuild: %w", err)
-	}
-	if cq.countFilesForFolderIndexRebuildStmt, err = prepareContextFn(ctx, db, stripSQLComments(sqlcqueries.CountFilesForFolderIndexRebuildSQL())); err != nil {
-		return nil, fmt.Errorf("error preparing query CountFilesForFolderIndexRebuild: %w", err)
 	}
 
 	ct_prepares.Add(1)
@@ -186,11 +212,6 @@ func (cq *CustomQueries) Close() error {
 	if cq.queryFilesForFolderIndexRebuildStmt != nil {
 		if err := stmtCloseFn(cq.queryFilesForFolderIndexRebuildStmt); err != nil {
 			errs = append(errs, fmt.Errorf("error closing queryFilesForFolderIndexRebuildStmt: %w", err))
-		}
-	}
-	if cq.countFilesForFolderIndexRebuildStmt != nil {
-		if err := stmtCloseFn(cq.countFilesForFolderIndexRebuildStmt); err != nil {
-			errs = append(errs, fmt.Errorf("error closing countFilesForFolderIndexRebuildStmt: %w", err))
 		}
 	}
 
@@ -431,7 +452,6 @@ func (cq *CustomQueries) WithTx(tx *sql.Tx) *CustomQueries {
 		getThumbnailBlobDataByIDStmt:             cq.getThumbnailBlobDataByIDStmt,
 		upsertThumbnailBlobStmt:                  cq.upsertThumbnailBlobStmt,
 		queryFilesForFolderIndexRebuildStmt:      cq.queryFilesForFolderIndexRebuildStmt,
-		countFilesForFolderIndexRebuildStmt:      cq.countFilesForFolderIndexRebuildStmt,
 	}
 }
 
@@ -466,23 +486,13 @@ type InsertFileFolderIndexNewParams struct {
 	LastID     int64
 }
 
-// QueryFilesForFolderIndexRebuild streams every folder-bearing file ordered by
-// folder, filename, then id so the rebuild can compute per-folder navigation
-// columns in Go without materializing all rows. The statement is prepared at
-// PrepareCustomQueries because it reads the files table (exists at pool init).
-func (cq *CustomQueries) QueryFilesForFolderIndexRebuild(ctx context.Context) (*sql.Rows, error) {
-	return cq.query(ctx, cq.queryFilesForFolderIndexRebuildStmt, sqlcqueries.QueryFilesForFolderIndexRebuildSQL())
-}
-
-// CountFilesForFolderIndexRebuild returns the number of folder-bearing files,
-// the same WHERE as the streaming SELECT. It is prepared at pool init because it
-// reads the files table (exists at pool init).
-func (cq *CustomQueries) CountFilesForFolderIndexRebuild(ctx context.Context) (int64, error) {
-	var count int64
-	if err := cq.countFilesForFolderIndexRebuildStmt.QueryRowContext(ctx).Scan(&count); err != nil {
-		return 0, fmt.Errorf("count files for folder-index rebuild: %w", err)
-	}
-	return count, nil
+// QueryFilesForFolderIndexRebuild streams folder-bearing files with folder_id >
+// afterFolderID, ordered by folder, filename, then id, so the rebuild can compute
+// per-folder navigation columns in Go one chunk at a time. The statement is
+// prepared at PrepareCustomQueries because it reads the files table (exists at
+// pool init).
+func (cq *CustomQueries) QueryFilesForFolderIndexRebuild(ctx context.Context, afterFolderID int64) (*sql.Rows, error) {
+	return cq.query(ctx, cq.queryFilesForFolderIndexRebuildStmt, sqlcqueries.QueryFilesForFolderIndexRebuildSQL(), afterFolderID)
 }
 
 // FileFolderIndexNewExists reports whether the file_folder_index_new dest table
@@ -536,6 +546,42 @@ func (cq *CustomQueries) InsertFileFolderIndexNewRows(ctx context.Context, rows 
 			prevID, nextID, row.FirstID, row.LastID); err != nil {
 			return fmt.Errorf("insert folder index row for file %d: %w", row.FileID, err)
 		}
+	}
+	return nil
+}
+
+// CopyFileFolderIndexNewRange copies the file_folder_index rows with file_id in
+// (after, through] whose folder is not in the JSON array exclude into
+// file_folder_index_new. Like InsertFileFolderIndexNewRows, it is prepared on
+// the transaction and requires WithTx.
+func (cq *CustomQueries) CopyFileFolderIndexNewRange(ctx context.Context, after, through int64, exclude string) error {
+	return cq.execOnTx(ctx, "CopyFileFolderIndexNewRange", sqlcqueries.CopyFileFolderIndexRangeSQL(), after, through, exclude)
+}
+
+// InsertFileFolderIndexNewFolders computes into file_folder_index_new the rows
+// of the folders in the JSON array folders from their files with id up to
+// through. Like InsertFileFolderIndexNewRows, it is prepared on the
+// transaction and requires WithTx.
+func (cq *CustomQueries) InsertFileFolderIndexNewFolders(ctx context.Context, folders string, through int64) error {
+	return cq.execOnTx(ctx, "InsertFileFolderIndexNewFolders", sqlcqueries.InsertFileFolderIndexNewFoldersSQL(), folders, through)
+}
+
+// execOnTx prepares query on the bound transaction and runs it once with args.
+func (cq *CustomQueries) execOnTx(ctx context.Context, name, query string, args ...any) error {
+	if cq.tx == nil {
+		return fmt.Errorf("%s requires WithTx (non-nil transaction)", name)
+	}
+	stmt, err := prepareContextFn(ctx, cq.tx, stripSQLComments(query))
+	if err != nil {
+		return fmt.Errorf("prepare %s: %w", name, err)
+	}
+	defer func() {
+		if cerr := stmtCloseFn(stmt); cerr != nil {
+			slog.Debug("close statement", "name", name, "err", cerr)
+		}
+	}()
+	if _, err = stmtExecContextFn(ctx, stmt, args...); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
 }

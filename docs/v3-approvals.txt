@@ -1,0 +1,28 @@
+# Changes the user has approved since dev, one per line, exactly as
+# scripts/v3-check.sh prints them (api: ..., module + ..., module - ...).
+# Only add a line after the user approves that change. The image-stack
+# rebuild's approvals were cleared when it was merged into dev; they remain
+# in the tag archive/refactorv3-image-stack.
+
+# native ExifTool backend (plans/native-exiftool.md), approved by the user on 2026-11-22.
+api: ./internal/metadata.PoolSize: removed
+api: ./internal/metadata.Extractor.WASMServers: func (e *Extractor) WASMServers() int
+api: ./internal/server/files.NewFileProcessor: changed from func(string) FileProcessor to func(string, *github.com/lbe/sfpg-go/internal/metadata.Extractor) FileProcessor
+module + {"Replace":{"Old":{"Path":"github.com/ncruces/go-exiftool"},"New":{"Path":"github.com/lbe/go-exiftool","Version":"v0.4.3"}}}
+module + {"Require":{"Path":"github.com/ncruces/go-exiftool","Version":"v0.4.2"}}
+
+# discovery path arena replaced by parallelwalkdir.PathPool, approved by the user on 2026-11-27.
+api: ./internal/parallelwalkdir.NewWalkPathStore: removed
+api: ./internal/parallelwalkdir.PathPool: 		b := make([]byte, 0, 256)
+api: ./internal/parallelwalkdir.PathPool: 		return &b
+api: ./internal/parallelwalkdir.PathPool: 	func() *[]byte {
+api: ./internal/parallelwalkdir.PathPool: 	func(b *[]byte) { *b = (*b)[:0] },
+api: ./internal/parallelwalkdir.PathPool: 	},
+api: ./internal/parallelwalkdir.PathPool: )
+api: ./internal/parallelwalkdir.PathPool: var PathPool = gensyncpool.New(
+api: ./internal/parallelwalkdir.ReportedFile.Path: changed from []byte to *[]byte
+api: ./internal/parallelwalkdir.WalkPathStore: removed
+api: ./internal/parallelwalkdir.WithWalkPathStore: removed
+
+# testutil.Symlink, which skips a test when the user cannot create symlinks, approved by the user on 2026-11-30.
+api: ./internal/testutil.Symlink: func Symlink(t testing.TB, oldname, newname string)

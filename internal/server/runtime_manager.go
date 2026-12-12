@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/lbe/sfpg-go/internal/log"
@@ -33,11 +32,14 @@ type RuntimeManager struct {
 
 	restartRequired  atomic.Bool
 	restartRequested atomic.Bool
-	httpServerMu     sync.Mutex
-	httpServer       *http.Server
-	execCommand      func(path string, args []string, env []string) error
-	shutdownOnce     sync.Once
-	poolDone         chan struct{}
+	// stopMu orders a restart request against stop: once the app is stopping,
+	// a restart is not requested.
+	stopMu       sync.Mutex
+	httpServerMu sync.Mutex
+	httpServer   *http.Server
+	execCommand  func(path string, args []string, env []string) error
+	shutdownOnce sync.Once
+	poolDone     chan struct{}
 
 	galleryStats *GalleryStats
 
@@ -51,7 +53,7 @@ func NewRuntimeManager(parent context.Context) *RuntimeManager {
 	return &RuntimeManager{
 		ctx:          ctx,
 		cancel:       cancel,
-		execCommand:  syscall.Exec,
+		execCommand:  execReplacement,
 		galleryStats: &GalleryStats{},
 	}
 }
@@ -137,10 +139,28 @@ func (m *RuntimeManager) IsRestartRequested() bool { return m.restartRequested.L
 // RestartRequired reports whether configuration changes require a restart.
 func (m *RuntimeManager) RestartRequired() bool { return m.restartRequired.Load() }
 
-// TriggerRestart gracefully shuts down the HTTP server to prepare for exec restart.
+// stop cancels the app context. A restart requested afterwards is refused.
+func (m *RuntimeManager) stop() {
+	m.stopMu.Lock()
+	defer m.stopMu.Unlock()
+	if m.cancel != nil {
+		m.cancel()
+	}
+}
+
+// TriggerRestart gracefully shuts down the HTTP server to prepare for exec
+// restart. Once the app is stopping, it does nothing: a stop is not turned
+// into a restart.
 func (m *RuntimeManager) TriggerRestart() {
+	m.stopMu.Lock()
+	if m.ctx != nil && m.ctx.Err() != nil {
+		m.stopMu.Unlock()
+		slog.Info("process restart not requested: the app is stopping")
+		return
+	}
 	slog.Info("process restart requested")
 	m.restartRequested.Store(true)
+	m.stopMu.Unlock()
 	m.httpServerMu.Lock()
 	srv := m.httpServer
 	m.httpServerMu.Unlock()
@@ -184,7 +204,8 @@ func environWithSkipStartupDiscovery(env []string) []string {
 	return setEnvValue(env, skipStartupDiscoveryEnv, "1")
 }
 
-// environForExecRestart returns env for syscall.Exec after an in-app restart.
+// environForExecRestart returns the env for the replacement process after an
+// in-app restart (exec on Unix, started child on Windows).
 func environForExecRestart(env []string, logFile string) []string {
 	env = environWithSkipStartupDiscovery(env)
 	if logFile != "" {
@@ -200,7 +221,9 @@ func envTruthySkipStartupDiscovery(env []string) bool {
 	return slices.Contains(env, prefix+"1")
 }
 
-// ExecRestart replaces the current process image with a fresh instance.
+// ExecRestart replaces the process with a fresh instance: it execs in place on
+// Unix, and on Windows starts a replacement, waits for it, and exits with its
+// exit code.
 // logFile is the absolute path to append after restart; empty skips SEPG_LOG_FILE.
 func (m *RuntimeManager) ExecRestart(logFile string) {
 	exe, err := os.Executable()
@@ -218,13 +241,14 @@ func (m *RuntimeManager) ExecRestart(logFile string) {
 		execCmd = m.testSeams.ExecCommand
 	}
 	if execCmd == nil {
-		execCmd = syscall.Exec
+		execCmd = execReplacement
 	}
 	if err := execCmd(exe, os.Args, environForExecRestart(os.Environ(), logFile)); err != nil {
 		slog.Error("failed to exec new process image", "err", err)
 		m.exit(1)
 		return
 	}
+	m.exit(0)
 }
 
 func (m *RuntimeManager) exit(code int) {

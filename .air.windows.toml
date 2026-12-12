@@ -1,26 +1,28 @@
 # Windows-specific configuration for air (live-reload tool)
 # Use this config on Windows by running:
 #   air -c .air.windows.toml
-# It mirrors .air.toml but uses a Windows executable name and path for the built binary.
+# It mirrors .air.toml; keep the two in sync. Differences:
+#   - the binary is tmp\main.exe
+#   - air runs cmd and full_bin through Windows PowerShell 5.1
+#     (powershell -NoProfile -NonInteractive -Command ...), which has no
+#     && / ||, so commands are chained with ; and $LASTEXITCODE checks.
 root = "."
 testdata_dir = "testdata"
 tmp_dir = "tmp"
 
 [build]
   args_bin = []
-  # On Windows, produce an .exe in the tmp directory.
   bin = ".\\tmp\\main.exe"
-  # Use Windows-style path for the output binary and the build command.
-  cmd = "go build -o .\\tmp\\main.exe ."
-  delay = 1000
-  exclude_dir = ["assets", "tmp", "vendor", "testdata", "DB", "Images", "log", "logs"]
-  exclude_file = []
+  cmd = "Remove-Item -Force -ErrorAction SilentlyContinue .\\tmp\\main.exe; go build -o .\\tmp\\main.exe ."
+  delay = 10000
+  exclude_dir = ["assets", "tmp", "vendor", "testdata", "DB", "Images", "log", "logs", "web-testsuite", "plans", "test-results"]
+  exclude_file = ["version.go"]
   exclude_regex = ["_test.go"]
   exclude_unchanged = false
   follow_symlink = false
-  full_bin = "cmd /c \"set SEPG_SESSION_SECRET=your-very-strong-and-unique-secret-key && .\\tmp\\main.exe\""
+  full_bin = "go generate ./...; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:SEPG_SESSION_SECRET = 'your-very-strong-and-unique-secret-key-v2'; .\\tmp\\main.exe -increment-etag; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:SEPG_SESSION_SECURE = 'false'; while ($true) { .\\tmp\\main.exe -debug-delay-ms=0 -port=8083; Start-Sleep -Seconds 2 }"
   include_dir = []
-  include_ext = ["go", "tpl", "tmpl", "html"]
+  include_ext = ["go", "tpl", "tmpl", "html", "html.tmpl", "css", "sql"]
   include_file = []
   kill_delay = "0s"
   log = "build-errors.log"
@@ -30,7 +32,7 @@ tmp_dir = "tmp"
   rerun = false
   rerun_delay = 500
   send_interrupt = false
-  stop_on_error = false
+  stop_on_error = true
 
 [color]
   app = ""

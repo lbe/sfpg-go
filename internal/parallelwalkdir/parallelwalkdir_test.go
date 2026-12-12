@@ -1,16 +1,15 @@
 package parallelwalkdir
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lbe/sfpg-go/internal/osza"
+	"github.com/lbe/sfpg-go/internal/testutil"
 )
 
 type fakeFileInfo struct {
@@ -38,7 +38,7 @@ func readDirAll(dir string, b *readDirBuffers) (n int, dirLen int, err error) {
 	if cap(b.pathBuf) > len(b.pathBuf) {
 		b.pathBuf = b.pathBuf[:cap(b.pathBuf)]
 	}
-	dirLen, err = writePathBuf(b.pathBuf, dir)
+	dirLen, err = writePathBytes(b.pathBuf, []byte(dir))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -62,11 +62,13 @@ func createSimpleTestDirStructure(t *testing.T, root string, filesToCreate map[s
 }
 
 // createComplexTestDirStructure sets up a temporary directory with a predefined
-// file and directory structure, including symlinks and a deliberately
-// unreadable directory to test error handling. It returns the list of
-// expected file paths that the walker should find, excluding those in the
-// unreadable directory, and a cleanup function.
-func createComplexTestDirStructure(t *testing.T, root string) ([]string, func()) {
+// file and directory structure and a deliberately unreadable directory to test
+// error handling. With withLinks, rootDir also links to dir3 and dir4 outside
+// it and back to its own dir1; without, the files in dir3 and dir4 are out of
+// the walk's reach. It returns the list of expected file paths that the walker
+// should find, excluding those in the unreadable directory, and a cleanup
+// function.
+func createComplexTestDirStructure(t *testing.T, root string, withLinks bool) ([]string, func()) {
 	// 1. Create all directories
 	mustMkdir(t, root, "dir3")
 	mustMkdir(t, root, "dir4")
@@ -77,23 +79,12 @@ func createComplexTestDirStructure(t *testing.T, root string) ([]string, func())
 	var expectedFiles []string
 	// realDirToReportedDir maps the actual location of files to the path
 	// the walker should report, accounting for symlinks.
-	var realDirToReportedDir map[string]string
-	if runtime.GOOS == "windows" {
-		realDirToReportedDir = map[string]string{
-			"dir3":               "dir3",
-			"dir4":               "dir4",
-			"rootDir/dir1":       "rootDir/dir1",
-			"rootDir/dir2":       "rootDir/dir2",
-			"rootDir/dir2/dir2a": "rootDir/dir2/dir2a",
-		}
-	} else {
-		realDirToReportedDir = map[string]string{
-			"dir3":               "rootDir/alinkdir",
-			"dir4":               "rootDir/alinkdir2",
-			"rootDir/dir1":       "rootDir/dir1",
-			"rootDir/dir2":       "rootDir/dir2",
-			"rootDir/dir2/dir2a": "rootDir/dir2/dir2a",
-		}
+	realDirToReportedDir := map[string]string{
+		"dir3":               "rootDir/alinkdir",
+		"dir4":               "rootDir/alinkdir2",
+		"rootDir/dir1":       "rootDir/dir1",
+		"rootDir/dir2":       "rootDir/dir2",
+		"rootDir/dir2/dir2a": "rootDir/dir2/dir2a",
 	}
 
 	filesToCreate := map[string][]string{
@@ -108,12 +99,16 @@ func createComplexTestDirStructure(t *testing.T, root string) ([]string, func())
 	// with the paths as they should be seen from the walk root.
 	for realDir, files := range filesToCreate {
 		reportedDir := realDirToReportedDir[realDir]
+		reachable := withLinks || strings.HasPrefix(realDir, "rootDir/")
 		for _, file := range files {
 			mustWriteFile(t, root, file, realDir)
+			if !reachable {
+				continue
+			}
 			// Do not add files from the unreadable directory to the expected list
-			// when we intend to make it unreadable (non-Windows). On Windows the
-			// permission test is skipped, so include those files in expectations.
-			if realDir != "rootDir/dir2/dir2a" || runtime.GOOS == "windows" {
+			// when we intend to make it unreadable. Where permissions are not
+			// enforced the directory stays readable, so include those files.
+			if realDir != "rootDir/dir2/dir2a" || !permissionsEnforced() {
 				expectedFiles = append(expectedFiles, filepath.ToSlash(filepath.Join(reportedDir, file)))
 			}
 		}
@@ -123,20 +118,20 @@ func createComplexTestDirStructure(t *testing.T, root string) ([]string, func())
 	mustWriteFile(t, root, "file1.txt", "")
 
 	// 3. Create all symlinks
-	mustSymlink(t, root, "../dir3", "rootDir/alinkdir")
-	mustSymlink(t, root, "../dir4", "rootDir/alinkdir2")
-	mustSymlink(t, root, "../../dir1", "rootDir/dir1/dir1a/alinkdir_dup")
+	if withLinks {
+		mustSymlink(t, root, "../dir3", "rootDir/alinkdir")
+		mustSymlink(t, root, "../dir4", "rootDir/alinkdir2")
+		mustSymlink(t, root, "../../dir1", "rootDir/dir1/dir1a/alinkdir_dup")
+	}
 
 	// 4. Change permissions on a directory to make its content unaccessible.
 	unreadableDir := filepath.Join(root, "rootDir", "dir2", "dir2a")
-	if runtime.GOOS != "windows" {
-		// On Unix systems, make the directory unreadable
+	if permissionsEnforced() {
 		if err := os.Chmod(unreadableDir, 0o111); err != nil {
 			t.Fatalf("os.Chmod on %s returned %v\n", unreadableDir, err)
 		}
 	} else {
-		// On Windows, permission tests are skipped as they work differently
-		t.Log("Skipping permission test on Windows")
+		t.Log("Skipping permission test: permissions not enforced (Windows or root)")
 	}
 
 	// Give the filesystem a moment to settle
@@ -167,7 +162,7 @@ func drainChannels(t *testing.T, resultsChan <-chan ReportedFile, errChan <-chan
 			if !ok {
 				resultsChan = nil
 			} else {
-				files = append(files, string(reported.Path))
+				files = append(files, string(*reported.Path))
 			}
 		case err, ok := <-errChan:
 			if !ok {
@@ -203,15 +198,11 @@ func mustReadDir(t *testing.T, dir string) []os.DirEntry {
 	return entries
 }
 
-// Helper to create symlinks, failing the test on error
+// mustSymlink creates root/linkPath as a symlink to target. It skips the test
+// when the user cannot create symlinks; see testutil.Symlink.
 func mustSymlink(t *testing.T, root string, target, linkPath string) {
-	if runtime.GOOS == "windows" {
-		t.Logf("Skipping symlink creation on Windows: %s -> %s", linkPath, target)
-		return
-	}
-	if err := os.Symlink(target, filepath.Join(root, linkPath)); err != nil {
-		t.Fatalf("Failed to create symlink %s -> %s: %v", linkPath, target, err)
-	}
+	t.Helper()
+	testutil.Symlink(t, target, filepath.Join(root, linkPath))
 }
 
 // overrideHook replaces the value at target with replacement and returns a
@@ -222,6 +213,14 @@ func overrideHook[T any](target *T, replacement T) func() {
 	return func() { *target = old }
 }
 
+// newTestWalker returns a Walker with the private worker count set; tests in this
+// package use it in place of an exported option.
+func newTestWalker(workers int, opts ...Option) *Walker {
+	w := NewWalker(opts...)
+	w.maxWorkers = workers
+	return w
+}
+
 func regexpMust(s string) *regexp.Regexp {
 	r, err := regexp.Compile(s)
 	if err != nil {
@@ -230,20 +229,12 @@ func regexpMust(s string) *regexp.Regexp {
 	return r
 }
 
-func evalDirRealPathForTest(current, reported string, bufs *readDirBuffers) (PathHash, bool, error) {
-	work := &dirWork{
-		current:  cloneStringPath(current),
-		reported: cloneStringPath(reported),
-	}
-	if bytes.Equal(work.current, work.reported) {
-		work.reported = work.current
-	}
-	work.visitKey = HashPathBytes(work.current)
-	dirLen, err := writePathBytes(bufs.pathBuf, work.current)
+func evalDirRealPathForTest(current string, bufs *readDirBuffers) (PathHash, bool, error) {
+	dirLen, err := writePathBytes(bufs.pathBuf, []byte(current))
 	if err != nil {
 		return PathHash{}, false, err
 	}
-	return evalDirRealPath(work, bufs, dirLen)
+	return evalDirRealPath(HashPathBytes([]byte(current)), bufs, dirLen)
 }
 
 // reportedPathForWalkTest maps an absolute reported path to rootDir/... expected by tests.
@@ -263,13 +254,17 @@ func reportedPathForWalkTest(tempRoot, reported string) string {
 
 // testWalkWithOptions is a helper function to reduce code duplication in option tests.
 func testWalkWithOptions(t *testing.T, root string, opts []Option, expectedFiles []string, expectedErrors int, cleanup func()) {
+	testWalkWithWalker(t, root, NewWalker(opts...), expectedFiles, expectedErrors, cleanup)
+}
+
+// testWalkWithWalker walks root/rootDir with walker and checks results and errors.
+func testWalkWithWalker(t *testing.T, root string, walker *Walker, expectedFiles []string, expectedErrors int, cleanup func()) {
 	defer func() {
 		if cleanup != nil {
 			cleanup()
 		}
 	}()
 
-	walker := NewWalker(opts...)
 	walkRoot := filepath.Join(root, "rootDir")
 	resultsChan, errChan := walker.ParallelWalk(walkRoot)
 
@@ -282,7 +277,7 @@ func testWalkWithOptions(t *testing.T, root string, opts []Option, expectedFiles
 			if !ok {
 				resultsChan = nil
 			} else {
-				actualFiles = append(actualFiles, reportedPathForWalkTest(root, string(path.Path)))
+				actualFiles = append(actualFiles, reportedPathForWalkTest(root, string(*path.Path)))
 			}
 		case err, ok := <-errChan:
 			if !ok {
@@ -320,7 +315,7 @@ func testWalkWithOptions(t *testing.T, root string, opts []Option, expectedFiles
 	// --- Verify Files ---
 	sort.Strings(actualFiles)
 	sort.Strings(expectedFiles)
-	if !reflect.DeepEqual(actualFiles, expectedFiles) {
+	if !slices.Equal(actualFiles, expectedFiles) {
 		t.Errorf("Walk results mismatch:\nGot (%d files):\n%v\n\nWant (%d files):\n%v", len(actualFiles), actualFiles, len(expectedFiles), expectedFiles)
 	}
 }
@@ -402,15 +397,39 @@ func TestBasenameSuffixesFromPattern_Invalid(t *testing.T) {
 	}
 }
 
+// TestResetDirWorkUnaliasesReported reuses a dirWork whose reported aliased
+// current, then fills it with different paths as dirWorkFromBufs does.
+func TestResetDirWorkUnaliasesReported(t *testing.T) {
+	path := cloneStringPath("/same/dir")
+	d := &dirWork{current: path, reported: path}
+
+	resetDirWork(d)
+	current, reported := []byte("/real/dir"), []byte("/link/dir")
+	copyPathInto(&d.current, current, len(current))
+	copyPathInto(&d.reported, reported, len(reported))
+
+	if string(d.current) != "/real/dir" {
+		t.Errorf("current=%q want %q", d.current, "/real/dir")
+	}
+	if string(d.reported) != "/link/dir" {
+		t.Errorf("reported=%q want %q", d.reported, "/link/dir")
+	}
+}
+
 func TestEvalDirRealPath(t *testing.T) {
 	bufs := newReadDirBuffers()
-	d := t.TempDir()
+	// Resolve the temp dir so the canonical-hash expectations hold on macOS,
+	// where it is under the /var -> /private/var symlink.
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	plain := filepath.Join(d, "plain")
-	if err := os.MkdirAll(plain, 0o755); err != nil {
+	if err = os.MkdirAll(plain, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	got, loopGuard, err := evalDirRealPathForTest(plain, plain, bufs)
+	got, loopGuard, err := evalDirRealPathForTest(plain, bufs)
 	if err != nil {
 		t.Fatalf("evalDirRealPath: %v", err)
 	}
@@ -422,18 +441,13 @@ func TestEvalDirRealPath(t *testing.T) {
 		t.Fatal("expected loopGuard false for plain dir")
 	}
 
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink eval on Windows")
-	}
 	target := filepath.Join(d, "target")
 	if err = os.MkdirAll(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(d, "link")
-	if err = os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
-	got, loopGuard, err = evalDirRealPathForTest(link, link, bufs)
+	testutil.Symlink(t, target, link)
+	got, loopGuard, err = evalDirRealPathForTest(link, bufs)
 	if err != nil {
 		t.Fatalf("evalDirRealPath symlink dir: %v", err)
 	}
@@ -444,35 +458,10 @@ func TestEvalDirRealPath(t *testing.T) {
 	if !loopGuard {
 		t.Fatal("expected loopGuard true for symlink dir")
 	}
-
-	got, loopGuard, err = evalDirRealPathForTest(link, filepath.Join(d, "reported"), bufs)
-	if err != nil {
-		t.Fatalf("evalDirRealPath divergent: %v", err)
-	}
-	if got != want {
-		t.Fatalf("got %s want %s", got, want)
-	}
-	if !loopGuard {
-		t.Fatal("expected loopGuard true for divergent paths")
-	}
-}
-
-func TestDefaultWalkLstatJoin(t *testing.T) {
-	d := t.TempDir()
-	mustWriteFile(t, d, "photo.jpg")
-
-	bufs := newReadDirBuffers()
-	info, err := defaultWalkLstatJoin(bufs, d, []byte("photo.jpg"))
-	if err != nil {
-		t.Fatalf("defaultWalkLstatJoin: %v", err)
-	}
-	if info.Size() != int64(len("photo.jpg")) {
-		t.Fatalf("size=%d", info.Size())
-	}
 }
 
 func TestFilterAndReportFile(t *testing.T) {
-	w := NewWalker(WithRegexpInclude(regexp.MustCompile(`\.txt$`)))
+	w := NewWalker(WithBasenameInclude(regexp.MustCompile(`(?i)txt$`)))
 	w.results = make(chan ReportedFile, 1)
 
 	info := &fakeFileInfo{name: "a.txt", size: 10}
@@ -481,8 +470,8 @@ func TestFilterAndReportFile(t *testing.T) {
 
 	select {
 	case rf := <-w.results:
-		if !strings.HasSuffix(string(rf.Path), "a.txt") {
-			t.Fatalf("path=%q", string(rf.Path))
+		if !strings.HasSuffix(string(*rf.Path), "a.txt") {
+			t.Fatalf("path=%q", string(*rf.Path))
 		}
 	default:
 		t.Fatal("expected result on include match")
@@ -521,7 +510,7 @@ func TestFilterAndReportFile(t *testing.T) {
 	w3.filterAndReportFile(photoPath, len(photoPath), &fakeFileInfo{name: "photo.jpg", size: 12}, false, nil, nil)
 	select {
 	case rf := <-w3.results:
-		if string(rf.Path) != "/p/photo.jpg" || rf.SizeBytes != 12 {
+		if string(*rf.Path) != "/p/photo.jpg" || rf.SizeBytes != 12 {
 			t.Fatalf("rf=%+v", rf)
 		}
 	default:
@@ -573,77 +562,60 @@ func TestFileInfoForDirEntry(t *testing.T) {
 	}
 }
 
-func TestIncludeBasenameMatches(t *testing.T) {
-	w := NewWalker(WithRegexpInclude(regexp.MustCompile(`\.png$`)))
-	if !w.includeBasenameMatchesBytes([]byte("x.png")) {
-		t.Fatal("expected png match")
-	}
-	if w.includeBasenameMatchesBytes([]byte("x.jpg")) {
-		t.Fatal("expected jpg non-match")
-	}
-
-	wb := NewWalker(WithBasenameInclude(regexp.MustCompile(`(?i)gif$`)))
-	if !wb.includeBasenameMatchesBytes([]byte("a.GIF")) {
-		t.Fatal("expected basename include match")
-	}
-}
-
-func TestMutualExclusivity(t *testing.T) {
-	// Test WithValidationFunc vs WithRegexpInclude
-	func() {
-		defer func() {
-			if r := recover(); r == nil {
-				t.Error("Expected panic when WithValidationFunc and WithRegexpInclude are used together")
-			}
-		}()
-		NewWalker(WithValidationFunc(func(_ []byte, _ fs.FileInfo) bool { return true }), WithRegexpInclude(regexp.MustCompile(".")))
-	}()
-
-	// Test WithValidationFunc vs WithSizeNotZero
-	func() {
-		defer func() {
-			if r := recover(); r == nil {
-				t.Error("Expected panic when WithValidationFunc and WithSizeNotZero are used together")
-			}
-		}()
-		NewWalker(WithValidationFunc(func(_ []byte, _ fs.FileInfo) bool { return true }), WithSizeNotZero())
-	}()
-}
-
 // TestParallelWalk verifies the functionality of the ParallelWalk method,
 // including parallel traversal, symlink handling, loop detection, and
-// error reporting for unreadable directories.
+// error reporting for unreadable directories. The plain tree runs everywhere;
+// the symlink case skips where the user cannot create symlinks.
 func TestParallelWalk(t *testing.T) {
-	d := t.TempDir() // Create a temporary directory for the test.
+	for _, tc := range []struct {
+		name      string
+		withLinks bool
+	}{
+		{"plain", false},
+		{"symlinks", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir() // Create a temporary directory for the test.
 
-	allFiles, cleanup := createComplexTestDirStructure(t, d)
+			expectedFiles, cleanup := createComplexTestDirStructure(t, d, tc.withLinks)
 
-	// Filter expected files based on platform
-	var expectedFiles []string
-	if runtime.GOOS == "windows" {
-		// On Windows without symlinks, we only see files under rootDir
-		for _, f := range allFiles {
-			if strings.HasPrefix(f, "rootDir/") {
-				expectedFiles = append(expectedFiles, f)
+			expectedErrors := 0
+			if permissionsEnforced() {
+				expectedErrors = 1 // Expect error from the unreadable directory
 			}
-		}
-	} else {
-		expectedFiles = allFiles
-	}
 
-	// On Windows, directory permissions work differently, and we might not get
-	// the same permission errors as on Unix systems
-	expectedErrors := 0
-	if runtime.GOOS != "windows" {
-		expectedErrors = 1 // Expect error from unreadable directory on Unix systems
+			testWalkWithOptions(t, d, nil, expectedFiles, expectedErrors, cleanup)
+		})
 	}
+}
 
-	testWalkWithOptions(t, d, nil, expectedFiles, expectedErrors, cleanup)
+// permissionsEnforced reports whether chmod can make a directory unreadable to
+// this process: not on Windows, and not as root, which bypasses permissions.
+func permissionsEnforced() bool {
+	return runtime.GOOS != "windows" && os.Getuid() != 0
+}
+
+// TestParallelWalk_SymlinkedRootAncestor walks a root reached through a
+// symlinked ancestor. A symlink back into the tree must not walk it twice, and
+// reported paths keep the root as given.
+func TestParallelWalk_SymlinkedRootAncestor(t *testing.T) {
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustMkdir(t, real, "rootDir", "dir1", "sub")
+	mustWriteFile(t, real, "a.jpg", "rootDir", "dir1")
+	mustSymlink(t, real, "../../dir1", filepath.Join("rootDir", "dir1", "sub", "back"))
+
+	link := filepath.Join(t.TempDir(), "link")
+	testutil.Symlink(t, real, link)
+
+	testWalkWithOptions(t, link, nil, []string{"rootDir/dir1/a.jpg"}, 0, nil)
 }
 
 func TestParallelWalk_FeederStopEmptyQueue(t *testing.T) {
 	d := t.TempDir()
-	walker := NewWalker(WithMaxWorkers(4))
+	walker := newTestWalker(4)
 	resultsChan, errChan := walker.ParallelWalk(d)
 
 	done := make(chan struct{})
@@ -699,12 +671,9 @@ func TestParallelWalk_NoDeadlockWideSubdirSchedule(t *testing.T) {
 		}
 	}
 
-	jpgRegex := regexp.MustCompile(`(?i)\.jpe?g$`)
-	walker := NewWalker(
-		WithMaxWorkers(4),
-		WithDirChCapacity(8),
-		WithRegexpInclude(jpgRegex),
-	)
+	jpgRegex := regexp.MustCompile(`(?i)(?:jpe?g|gif|png)$`)
+	walker := newTestWalker(4, WithBasenameInclude(jpgRegex))
+	walker.dirChCapacity = 8
 	resultsChan, errChan := walker.ParallelWalk(root)
 
 	walkDone := make(chan struct{})
@@ -751,7 +720,7 @@ func TestParallelWalk_WideTreeBoundedGoroutines(t *testing.T) {
 			}
 		}
 
-		jpgRegex := regexp.MustCompile(`(?i)\.jpe?g$`)
+		jpgRegex := regexp.MustCompile(`(?i)(?:jpe?g|gif|png)$`)
 		baseline := runtime.NumGoroutine()
 
 		var peak atomic.Int64
@@ -769,7 +738,7 @@ func TestParallelWalk_WideTreeBoundedGoroutines(t *testing.T) {
 		}
 		peak.Store(int64(baseline))
 
-		walker := NewWalker(WithMaxWorkers(4), WithRegexpInclude(jpgRegex))
+		walker := newTestWalker(4, WithBasenameInclude(jpgRegex))
 		resultsChan, errChan := walker.ParallelWalk(root)
 
 		walkDone := make(chan struct{})
@@ -860,7 +829,7 @@ drainLoop:
 					break drainLoop
 				}
 			} else {
-				results = append(results, string(path.Path))
+				results = append(results, string(*path.Path))
 			}
 		case _, ok := <-errChan:
 			if !ok {
@@ -892,7 +861,7 @@ func TestParallelWalkWithContext_CancelDoesNotDeadlockOnFullBuffers(t *testing.T
 	// Create enough files to fill the 100-item channel buffer
 	mustMkdir(t, d, "rootDir")
 	for i := range 150 {
-		fileName := filepath.Join(d, "rootDir", "file"+string(rune('0'+(i%10)))+string(rune('0'+(i/10)))+".txt")
+		fileName := filepath.Join(d, "rootDir", fmt.Sprintf("file%03d.txt", i))
 		if err := os.WriteFile(fileName, []byte("content"), 0o644); err != nil {
 			t.Fatalf("Failed to write file %s: %v", fileName, err)
 		}
@@ -903,10 +872,7 @@ func TestParallelWalkWithContext_CancelDoesNotDeadlockOnFullBuffers(t *testing.T
 	defer cancel()
 
 	// Use single goroutine to serialize (makes test deterministic)
-	walker := NewWalker(
-		WithContext(ctx),
-		WithMaxWorkers(1),
-	)
+	walker := newTestWalker(1, WithContext(ctx))
 	resultsChan, errChan := walker.ParallelWalk(filepath.Join(d, "rootDir"))
 
 	// Do NOT drain channels immediately - simulate a stopped consumer
@@ -1152,33 +1118,23 @@ func TestWalkPlainDirTreeSkipsEvalSymlinks(t *testing.T) {
 	})()
 
 	d := t.TempDir()
-	mustMkdir(t, d, "rootDir", "sub")
+	mustMkdir(t, d, "rootDir", "sub", "subsub")
 	mustWriteFile(t, d, "photo.jpg", "rootDir", "sub")
+	mustWriteFile(t, d, "photo2.jpg", "rootDir", "sub", "subsub")
 
-	walker := NewWalker(WithMaxWorkers(1))
+	walker := newTestWalker(1)
 	resultsChan, errChan := walker.ParallelWalk(filepath.Join(d, "rootDir"))
 	results, errs := drainChannels(t, resultsChan, errChan, 2*time.Second)
 	if len(errs) != 0 {
 		t.Fatalf("errors: %v", errs)
 	}
-	if len(results) != 1 {
-		t.Fatalf("results=%d want 1", len(results))
+	if len(results) != 2 {
+		t.Fatalf("results=%d want 2", len(results))
 	}
-	if evalCalls.Load() != 0 {
-		t.Fatalf("EvalSymlinks calls=%d want 0 for aligned non-symlink dirs", evalCalls.Load())
+	// The root is resolved once; directories below it skip EvalSymlinks.
+	if evalCalls.Load() != 1 {
+		t.Fatalf("EvalSymlinks calls=%d want 1 (root only) for non-symlink dirs", evalCalls.Load())
 	}
-}
-
-func TestWithBasenameInclude_PanicsWithRegexpInclude(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("expected panic")
-		}
-	}()
-	NewWalker(
-		WithRegexpInclude(regexp.MustCompile(".")),
-		WithBasenameInclude(regexp.MustCompile(`(?i)png$`)),
-	)
 }
 
 func TestWithBasenameInclude_InvalidPatternPanics(t *testing.T) {
@@ -1190,7 +1146,7 @@ func TestWithBasenameInclude_InvalidPatternPanics(t *testing.T) {
 	NewWalker(WithBasenameInclude(regexp.MustCompile(`(?i)^prefix`)))
 }
 
-func TestWithMaxWorkers(t *testing.T) {
+func TestWalk_WorkerCount(t *testing.T) {
 	d := t.TempDir()
 	defer func() {
 		if err := os.RemoveAll(d); err != nil {
@@ -1203,111 +1159,9 @@ func TestWithMaxWorkers(t *testing.T) {
 	}
 	expectedFiles := createSimpleTestDirStructure(t, d, filesToCreate)
 
-	testWalkWithOptions(t, d, []Option{WithMaxWorkers(1)}, expectedFiles, 0, nil)
-
-	// 0 or negative → default GOMAXPROCS(0) workers (asserted after worker-pool impl).
-	testWalkWithOptions(t, d, []Option{WithMaxWorkers(0)}, expectedFiles, 0, nil)
-	testWalkWithOptions(t, d, []Option{WithMaxWorkers(-5)}, expectedFiles, 0, nil)
-}
-
-func TestWithMaxReportedFiles(t *testing.T) {
-	d := t.TempDir()
-	mustMkdir(t, d, "rootDir")
-	for i := range 5 {
-		mustWriteFile(t, d, fmt.Sprintf("f%d.txt", i), "rootDir")
+	for _, workers := range []int{1, 0, -5} { // <= 0 falls back to GOMAXPROCS(0)
+		testWalkWithWalker(t, d, newTestWalker(workers), expectedFiles, 0, nil)
 	}
-
-	walker := NewWalker(WithMaxReportedFiles(2), WithMaxWorkers(1))
-	resultsChan, errChan := walker.ParallelWalk(filepath.Join(d, "rootDir"))
-	results, errs := drainChannels(t, resultsChan, errChan, 2*time.Second)
-	if len(errs) != 0 {
-		t.Fatalf("errors: %v", errs)
-	}
-	if len(results) != 2 {
-		t.Fatalf("results=%d want 2", len(results))
-	}
-}
-
-func TestWithRegexpInclude(t *testing.T) {
-	d := t.TempDir()
-	defer func() {
-		if err := os.RemoveAll(d); err != nil {
-			t.Errorf("Failed to clean up temporary directory %s: %v", d, err)
-		}
-	}() // Clean up the temp directory.
-
-	// Create a simple structure for this test.
-	filesToCreate := map[string][]string{
-		"rootDir":        {"test.txt", "image.jpg"},
-		"rootDir/subDir": {"another.txt", "document.pdf"},
-	}
-	// The expected files for this test are defined manually below.
-	createSimpleTestDirStructure(t, d, filesToCreate)
-
-	// Test for .txt files
-	txtRegex := regexp.MustCompile(`\.txt$`)
-	expectedTxtFiles := []string{
-		"rootDir/test.txt",
-		"rootDir/subDir/another.txt",
-	}
-	testWalkWithOptions(t, d, []Option{WithRegexpInclude(txtRegex)}, expectedTxtFiles, 0, nil)
-
-	// Test for .jpg files
-	jpgRegex := regexp.MustCompile(`\.jpg$`)
-	expectedJpgFiles := []string{
-		"rootDir/image.jpg",
-	}
-	testWalkWithOptions(t, d, []Option{WithRegexpInclude(jpgRegex)}, expectedJpgFiles, 0, nil)
-
-	// Test for files starting with 'doc'
-	docRegex := regexp.MustCompile(`^doc`)
-	expectedDocFiles := []string{
-		"rootDir/subDir/document.pdf",
-	}
-	testWalkWithOptions(t, d, []Option{WithRegexpInclude(docRegex)}, expectedDocFiles, 0, nil)
-}
-
-func TestWithRegexpExclude(t *testing.T) {
-	d := t.TempDir()
-	defer func() {
-		if err := os.RemoveAll(d); err != nil {
-			t.Errorf("Failed to clean up temporary directory %s: %v", d, err)
-		}
-	}() // Clean up the temp directory.
-
-	// Create a simple structure for this test.
-	filesToCreate := map[string][]string{
-		"rootDir":            {"file1.txt", "file2.log"},
-		"rootDir/excludeDir": {"file3.txt", "file4.log"},
-		"rootDir/includeDir": {"file5.txt"},
-	}
-	createSimpleTestDirStructure(t, d, filesToCreate)
-
-	// Exclude .log files
-	logRegex := regexp.MustCompile(`\.log$`)
-	expectedNoLogFiles := []string{
-		"rootDir/file1.txt",
-		"rootDir/excludeDir/file3.txt",
-		"rootDir/includeDir/file5.txt",
-	}
-	testWalkWithOptions(t, d, []Option{WithRegexpExclude(logRegex)}, expectedNoLogFiles, 0, nil)
-
-	// Exclude directories named 'excludeDir' (and their contents)
-	excludeDirRegex := regexp.MustCompile(`excludeDir`)
-	expectedNoExcludeDirFiles := []string{
-		"rootDir/file1.txt",
-		"rootDir/file2.log",
-		"rootDir/includeDir/file5.txt",
-	}
-	testWalkWithOptions(t, d, []Option{WithRegexpExclude(excludeDirRegex)}, expectedNoExcludeDirFiles, 0, nil)
-
-	// Exclude all .txt files
-	excludeTxtRegex := regexp.MustCompile(`\.txt$`)
-	expectedNoTxtFiles := []string{
-		"rootDir/file2.log",
-		"rootDir/excludeDir/file4.log",
-	}
-	testWalkWithOptions(t, d, []Option{WithRegexpExclude(excludeTxtRegex)}, expectedNoTxtFiles, 0, nil)
 }
 
 func TestWithSizeNotZero(t *testing.T) {
@@ -1332,46 +1186,6 @@ func TestWithSizeNotZero(t *testing.T) {
 	testWalkWithOptions(t, d, []Option{WithSizeNotZero()}, expectedNonZeroFiles, 0, nil)
 }
 
-func TestWithValidationFunc(t *testing.T) {
-	d := t.TempDir()
-	defer func() {
-		if err := os.RemoveAll(d); err != nil {
-			t.Errorf("Failed to clean up temporary directory %s: %v", d, err)
-		}
-	}() // Clean up the temp directory.
-
-	// Create a simple structure for this test.
-	mustMkdir(t, d, "rootDir")
-	mustWriteFile(t, d, "apple.txt", "rootDir")
-	mustWriteFile(t, d, "banana.jpg", "rootDir")
-	mustWriteFile(t, d, "cherry.pdf", "rootDir")
-	mustWriteFile(t, d, "date.txt", "rootDir")
-
-	// Custom validation: only return files with "a" in their name and size > 5 bytes
-	customValidation := func(path []byte, info fs.FileInfo) bool {
-		base := path
-		if i := bytes.LastIndexByte(path, '/'); i >= 0 {
-			base = path[i+1:]
-		}
-		return bytes.Contains(base, []byte("a")) && info.Size() > 5
-	}
-	expectedCustomFiles := []string{
-		"rootDir/apple.txt",
-		"rootDir/banana.jpg",
-		"rootDir/date.txt",
-	}
-	testWalkWithOptions(t, d, []Option{WithValidationFunc(customValidation)}, expectedCustomFiles, 0, nil)
-
-	// Custom validation: only return .pdf files
-	pdfValidation := func(path []byte, info fs.FileInfo) bool {
-		return bytes.HasSuffix(path, []byte(".pdf"))
-	}
-	expectedPdfFiles := []string{
-		"rootDir/cherry.pdf",
-	}
-	testWalkWithOptions(t, d, []Option{WithValidationFunc(pdfValidation)}, expectedPdfFiles, 0, nil)
-}
-
 func TestWalk_ContextCancelled_AfterReadDir(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1388,7 +1202,7 @@ func TestWalk_ContextCancelled_AfterReadDir(t *testing.T) {
 		mustWriteFile(t, d, fmt.Sprintf("file%d.txt", i), "rootDir")
 	}
 
-	walker := NewWalker(WithContext(ctx), WithMaxWorkers(1))
+	walker := newTestWalker(1, WithContext(ctx))
 	resultsChan, errChan := walker.ParallelWalk(root)
 	results, errs := drainChannels(t, resultsChan, errChan, 2*time.Second)
 
@@ -1400,55 +1214,70 @@ func TestWalk_ContextCancelled_AfterReadDir(t *testing.T) {
 	}
 }
 
+// TestWalk_ContextCancelled_SkipsErrorSends cancels the walk inside a failing
+// filesystem call, so the error arrives after cancellation and must not be sent.
 func TestWalk_ContextCancelled_SkipsErrorSends(t *testing.T) {
 	cases := []struct {
-		name       string
-		setupHooks func()
+		name     string
+		linkRoot bool // walk from a symlinked root so EvalSymlinks runs
+		failing  func(cancel context.CancelFunc, hits *atomic.Int32) (restore func())
 	}{
 		{
-			name: "EvalSymlinks error",
-			setupHooks: func() {
-				overrideHook(&evalSymlinksAt, func(_ []byte, _ int, _ []byte) (int, error) {
+			name:     "EvalSymlinks error",
+			linkRoot: true,
+			failing: func(cancel context.CancelFunc, hits *atomic.Int32) func() {
+				return overrideHook(&evalSymlinksAt, func(_ []byte, _ int, _ []byte) (int, error) {
+					hits.Add(1)
+					cancel()
 					return 0, errors.New("eval denied")
-				})()
+				})
 			},
 		},
 		{
-			name: "ReadDir+Lstat error",
-			setupHooks: func() {
-				overrideHook(&readDirAllFn, func(_ *readDirBuffers, dirLen int) (int, int, error) {
+			name: "ReadDir error",
+			failing: func(cancel context.CancelFunc, hits *atomic.Int32) func() {
+				return overrideHook(&readDirAllFn, func(_ *readDirBuffers, dirLen int) (int, int, error) {
+					hits.Add(1)
+					cancel()
 					return 0, dirLen, errors.New("read dir denied")
-				})()
-				overrideHook(&walkLstatAt, func(_ *readDirBuffers, _ string) (fs.FileInfo, error) {
-					return nil, errors.New("lstat denied")
-				})()
+				})
 			},
 		},
 		{
 			name: "fileInfo error",
-			setupHooks: func() {
-				overrideHook(&fileInfoForDirEntryFn, func(_ *readDirBuffers, _ *osza.Entry) (fs.FileInfo, error) {
+			failing: func(cancel context.CancelFunc, hits *atomic.Int32) func() {
+				return overrideHook(&fileInfoForDirEntryFn, func(_ *readDirBuffers, _ *osza.Entry) (fs.FileInfo, error) {
+					hits.Add(1)
+					cancel()
 					return nil, errors.New("info denied")
-				})()
+				})
 			},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.setupHooks()
-
 			d := t.TempDir()
 			mustMkdir(t, d, "rootDir")
 			mustWriteFile(t, d, "file1.txt", "rootDir")
+			root := filepath.Join(d, "rootDir")
+			if tc.linkRoot {
+				mustSymlink(t, d, "rootDir", "rootLink")
+				root = filepath.Join(d, "rootLink")
+			}
 
 			ctx, cancel := context.WithCancel(context.Background())
-			cancel()
+			defer cancel()
+			var hits atomic.Int32
+			defer tc.failing(cancel, &hits)()
 
-			walker := NewWalker(WithContext(ctx), WithMaxWorkers(1))
-			resultsChan, errChan := walker.ParallelWalk(filepath.Join(d, "rootDir"))
+			walker := newTestWalker(1, WithContext(ctx))
+			resultsChan, errChan := walker.ParallelWalk(root)
 			results, errs := drainChannels(t, resultsChan, errChan, 2*time.Second)
 
+			if hits.Load() == 0 {
+				t.Fatal("failing call was never reached")
+			}
 			if len(errs) != 0 {
 				t.Fatalf("expected 0 errors with cancelled context, got %d: %v", len(errs), errs)
 			}
@@ -1499,7 +1328,7 @@ func TestWalk_EvalSymlinksError(t *testing.T) {
 				cancel()
 			}
 
-			walker := NewWalker(WithContext(ctx), WithMaxWorkers(1))
+			walker := newTestWalker(1, WithContext(ctx))
 			resultsChan, errChan := walker.ParallelWalk(filepath.Join(d, "rootLink"))
 			_, errs := drainChannels(t, resultsChan, errChan, 2*time.Second)
 
@@ -1522,7 +1351,7 @@ func TestWalk_EvalSymlinksError(t *testing.T) {
 	}
 }
 
-func TestWalk_IncludeRegexSkipsLstatJoinForNonMatchingNames(t *testing.T) {
+func TestWalk_BasenameIncludeSkipsMetadataForNonMatchingNames(t *testing.T) {
 	d := t.TempDir()
 	root := filepath.Join(d, "rootDir")
 	mustMkdir(t, d, "rootDir")
@@ -1547,11 +1376,7 @@ func TestWalk_IncludeRegexSkipsLstatJoinForNonMatchingNames(t *testing.T) {
 		return defaultFileInfoForDirEntry(bufs, entry)
 	})()
 
-	walker := NewWalker(
-		WithMaxWorkers(1),
-		WithRegexpInclude(jpgRegex),
-		WithSizeNotZero(),
-	)
+	walker := newTestWalker(1, WithBasenameInclude(jpgRegex), WithSizeNotZero())
 	resultsChan, errChan := walker.ParallelWalk(root)
 	results, errs := drainChannels(t, resultsChan, errChan, 2*time.Second)
 
@@ -1569,7 +1394,7 @@ func TestWalk_IncludeRegexSkipsLstatJoinForNonMatchingNames(t *testing.T) {
 	}
 }
 
-func TestWalk_LstatJoinError(t *testing.T) {
+func TestWalk_FileInfoError(t *testing.T) {
 	cases := []struct {
 		name            string
 		info            os.FileInfo
@@ -1603,7 +1428,7 @@ func TestWalk_LstatJoinError(t *testing.T) {
 			mustMkdir(t, d, "rootDir")
 			mustWriteFile(t, d, "file1.txt", "rootDir")
 
-			walker := NewWalker(WithMaxWorkers(1))
+			walker := newTestWalker(1)
 			resultsChan, errChan := walker.ParallelWalk(filepath.Join(d, "rootDir"))
 			results, errs := drainChannels(t, resultsChan, errChan, 2*time.Second)
 
@@ -1623,49 +1448,6 @@ func TestWalk_LstatJoinError(t *testing.T) {
 				t.Errorf("expected %d results, got %d", tc.wantResultCount, len(results))
 			}
 		})
-	}
-}
-
-func TestWalk_ReaddirMetaSkipsWalkStatHooks(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows ReadDir fills entry meta via finddata")
-	}
-	d := t.TempDir()
-	root := filepath.Join(d, "imgs")
-	if err := os.Mkdir(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 4 {
-		name := filepath.Join(root, fmt.Sprintf("photo%d.jpg", i))
-		if err := os.WriteFile(name, []byte("data"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	var joinCalls, atCalls atomic.Int32
-	savedJoin := walkLstatJoin
-	defer overrideHook(&walkLstatJoin, func(bufs *readDirBuffers, parentPath string, name []byte) (fs.FileInfo, error) {
-		joinCalls.Add(1)
-		return savedJoin(bufs, parentPath, name)
-	})()
-	savedAt := walkLstatAt
-	defer overrideHook(&walkLstatAt, func(bufs *readDirBuffers, path string) (fs.FileInfo, error) {
-		atCalls.Add(1)
-		return savedAt(bufs, path)
-	})()
-
-	jpgRegex := regexp.MustCompile(`(?i)jpe?g$`)
-	walker := NewWalker(WithRegexpInclude(jpgRegex), WithMaxWorkers(1))
-	resultsChan, errChan := walker.ParallelWalk(root)
-	results, errs := drainChannels(t, resultsChan, errChan, 2*time.Second)
-	if len(errs) != 0 {
-		t.Fatalf("errors: %v", errs)
-	}
-	if len(results) != 4 {
-		t.Fatalf("results=%d want 4", len(results))
-	}
-	if joinCalls.Load() != 0 || atCalls.Load() != 0 {
-		t.Fatalf("walkLstatJoin=%d walkLstatAt=%d want 0", joinCalls.Load(), atCalls.Load())
 	}
 }
 
@@ -1728,7 +1510,7 @@ func TestWalk_ReadDirError(t *testing.T) {
 				cancel()
 			}
 
-			walker := NewWalker(WithContext(ctx), WithMaxWorkers(1))
+			walker := newTestWalker(1, WithContext(ctx))
 			resultsChan, errChan := walker.ParallelWalk(filepath.Join(d, "rootDir"))
 			results, errs := drainChannels(t, resultsChan, errChan, 2*time.Second)
 
@@ -1752,25 +1534,13 @@ func TestWalk_ReadDirError(t *testing.T) {
 }
 
 func TestWalk_SymlinkStatError(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink tests skipped on Windows")
-	}
-
 	d := t.TempDir()
 	root := filepath.Join(d, "rootDir")
 	mustMkdir(t, d, "rootDir")
 	mustWriteFile(t, d, "regular.txt", "rootDir")
 	mustSymlink(t, d, "/nonexistent/target", "rootDir/badlink")
 
-	savedStat := walkStatAt
-	defer overrideHook(&walkStatAt, func(bufs *readDirBuffers, name string) (fs.FileInfo, error) {
-		if name == filepath.Join(root, "badlink") {
-			return nil, errors.New("stat denied")
-		}
-		return savedStat(bufs, name)
-	})()
-
-	walker := NewWalker(WithMaxWorkers(1))
+	walker := newTestWalker(1)
 	resultsChan, errChan := walker.ParallelWalk(root)
 	results, errs := drainChannels(t, resultsChan, errChan, 2*time.Second)
 
@@ -1786,10 +1556,6 @@ func TestWalk_SymlinkStatError(t *testing.T) {
 }
 
 func TestWalk_SymlinkFileIncludeFilter(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink tests skipped on Windows")
-	}
-
 	d := t.TempDir()
 	root := filepath.Join(d, "rootDir")
 	mustMkdir(t, d, "rootDir")
@@ -1797,10 +1563,7 @@ func TestWalk_SymlinkFileIncludeFilter(t *testing.T) {
 	mustWriteFile(t, d, "notes.txt", "rootDir")
 	mustSymlink(t, d, "photo.jpg", "rootDir/link.jpg")
 
-	walker := NewWalker(
-		WithMaxWorkers(1),
-		WithRegexpInclude(regexp.MustCompile(`(?i)jpe?g$`)),
-	)
+	walker := newTestWalker(1, WithBasenameInclude(regexp.MustCompile(`(?i)(?:jpe?g|gif|png)$`)))
 	resultsChan, errChan := walker.ParallelWalk(root)
 	results, errs := drainChannels(t, resultsChan, errChan, 2*time.Second)
 	if len(errs) != 0 {
@@ -1811,7 +1574,7 @@ func TestWalk_SymlinkFileIncludeFilter(t *testing.T) {
 		filepath.Join(root, "link.jpg"),
 		filepath.Join(root, "photo.jpg"),
 	}
-	if !reflect.DeepEqual(results, want) {
+	if !slices.Equal(results, want) {
 		t.Fatalf("results=%v want %v", results, want)
 	}
 }
@@ -1834,7 +1597,7 @@ func TestWalkUsesOszaReadDir(t *testing.T) {
 	}
 	t.Cleanup(func() { oszaReadDir = saved })
 
-	walker := NewWalker(WithMaxWorkers(1), WithRegexpInclude(regexpMust(`(?i)\.png$`)))
+	walker := newTestWalker(1, WithBasenameInclude(regexpMust(`(?i)png$`)))
 	results, errs := walker.ParallelWalk(root)
 	got, errList := drainChannels(t, results, errs, 2*time.Second)
 	if len(errList) != 0 {
@@ -1865,19 +1628,93 @@ func TestWritePathBytes(t *testing.T) {
 	}
 }
 
-func TestWritePathBuf(t *testing.T) {
-	buf := make([]byte, 8)
-	n, err := writePathBuf(buf, "short")
-	if err != nil {
-		t.Fatalf("writePathBuf: %v", err)
+func TestReadDirBuffersTrim_KeepsBuffersAtThreshold(t *testing.T) {
+	b := newReadDirBuffers()
+	b.entries = make([]osza.Entry, retainReadDirEntries)
+	b.nameBuf = make([]byte, retainReadDirNameBytes)
+	entriesPtr := &b.entries[0]
+	namePtr := &b.nameBuf[0]
+
+	b.trim()
+
+	if len(b.entries) != retainReadDirEntries || len(b.nameBuf) != retainReadDirNameBytes {
+		t.Fatalf("lengths changed: entries=%d nameBuf=%d", len(b.entries), len(b.nameBuf))
 	}
-	if n != len("short") {
-		t.Fatalf("n=%d", n)
+	if &b.entries[0] != entriesPtr {
+		t.Fatal("entries backing array replaced at threshold")
 	}
-	if _, err = writePathBuf(buf, ""); err == nil {
-		t.Fatal("expected error for empty path")
+	if &b.nameBuf[0] != namePtr {
+		t.Fatal("nameBuf backing array replaced at threshold")
 	}
-	if _, err = writePathBuf(buf, "012345678"); err == nil {
-		t.Fatal("expected error when path exceeds buffer")
+}
+
+func TestReadDirBuffersTrim_ResetsOversizedEntries(t *testing.T) {
+	b := newReadDirBuffers()
+	b.entries = make([]osza.Entry, 4096)
+	b.nameBuf = make([]byte, 1<<20)
+	oldEntriesPtr := &b.entries[0]
+	oldNamePtr := &b.nameBuf[0]
+
+	b.trim()
+
+	if len(b.entries) != initialReadDirEntries || len(b.nameBuf) != initialReadDirNameBytes {
+		t.Fatalf("lengths after trim: entries=%d nameBuf=%d, want %d and %d",
+			len(b.entries), len(b.nameBuf), initialReadDirEntries, initialReadDirNameBytes)
+	}
+	if &b.entries[0] == oldEntriesPtr || &b.nameBuf[0] == oldNamePtr {
+		t.Fatal("oversized buffers were not replaced")
+	}
+}
+
+func TestReadDirBuffersTrim_ResetsBothWhenOnlyNameBufOversized(t *testing.T) {
+	b := newReadDirBuffers()
+	b.nameBuf = make([]byte, 1<<20)
+
+	b.trim()
+
+	if len(b.entries) != initialReadDirEntries || len(b.nameBuf) != initialReadDirNameBytes {
+		t.Fatalf("lengths after trim: entries=%d nameBuf=%d, want %d and %d",
+			len(b.entries), len(b.nameBuf), initialReadDirEntries, initialReadDirNameBytes)
+	}
+}
+
+// TestParallelWalk_GrownReadDirBuffersTrimmedBetweenDirs walks a directory large
+// enough to grow the entries buffer past the retain threshold, followed by a
+// small sibling directory, using one worker so both are read with the same buffers.
+func TestParallelWalk_GrownReadDirBuffersTrimmedBetweenDirs(t *testing.T) {
+	root := t.TempDir()
+	const bigCount = 2000
+	var want []string
+	mustMkdir(t, root, "big")
+	for i := range bigCount {
+		name := fmt.Sprintf("file%04d.dat", i)
+		mustWriteFile(t, root, name, "big")
+		want = append(want, filepath.Join(root, "big", name))
+	}
+	mustMkdir(t, root, "small")
+	for i := range 3 {
+		name := fmt.Sprintf("s%d.dat", i)
+		mustWriteFile(t, root, name, "small")
+		want = append(want, filepath.Join(root, "small", name))
+	}
+
+	walker := newTestWalker(1)
+	resultsChan, errChan := walker.ParallelWalk(root)
+	got, errs := drainChannels(t, resultsChan, errChan, 30*time.Second)
+	if len(errs) != 0 {
+		t.Fatalf("unexpected walk errors: %v", errs)
+	}
+
+	counts := make(map[string]int, len(got))
+	for _, p := range got {
+		counts[p]++
+	}
+	for _, p := range want {
+		if counts[p] != 1 {
+			t.Errorf("%s reported %d times, want 1", p, counts[p])
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("reported %d files, want %d", len(got), len(want))
 	}
 }

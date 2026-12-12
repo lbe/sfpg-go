@@ -2,18 +2,7 @@ package workerpool
 
 import (
 	"context"
-
-	"github.com/lbe/sfpg-go/internal/dbconnpool"
 )
-
-// PoolStatsSnapshot provides read-only access to pool statistics.
-type PoolStatsSnapshot struct {
-	RunningWorkers  int64
-	SubmittedTasks  uint64
-	SuccessfulTasks uint64
-	FailedTasks     uint64
-	CompletedTasks  uint64
-}
 
 // WorkerContext provides the interface workers use to interact with the pool.
 // This abstracts the Pool's methods that workers call during execution.
@@ -36,10 +25,8 @@ type WorkerContext interface {
 }
 
 // PoolFunc is the function signature for worker functions.
-// Using ConnectionPool interface instead of concrete type.
 type PoolFunc func(ctx context.Context,
 	wc WorkerContext,
-	dbRoPool, dbRwPool dbconnpool.ConnectionPool,
 	queueLenFunc func() int,
 	id int,
 ) error

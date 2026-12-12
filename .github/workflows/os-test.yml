@@ -1,0 +1,238 @@
+name: OS Tests
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+
+env:
+  SEPG_SESSION_SECURE: "false"
+
+# Compiling github.com/lbe/go-exiftool-wasm/internal/zeroperl peaks near 8 GB.
+# -p 2 keeps other heavy compiles from running beside it.
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # A cold build on macOS, zeroperl included, takes about 40 minutes.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 45 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      # setup-go saves its cache only when the job succeeds; the steps below
+      # save it even when the job fails or times out, so the next run is warm.
+      - name: Set up Go
+        id: setup-go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.1"
+          cache: false
+
+      - name: Locate Go caches
+        id: go-paths
+        shell: bash
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      # When go.sum changes, restore-keys falls back to the newest cache for
+      # this OS and Go version, so only changed packages rebuild; zeroperl,
+      # which takes most of a cold build, rarely changes.
+      - name: Restore Go caches
+        id: go-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.mod }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-
+
+      - name: Run Tests
+        shell: bash
+        run: go test -p 2 -tags integration ./...
+
+      - name: Save Go caches
+        if: always() && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.mod }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # The build without the embedded ExifTool, against the current CPAN release
+  # of ExifTool, installed the same way on every OS.
+  test-os-exiftool:
+    name: Test os-exiftool (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      # This build does not compile zeroperl, so its Go cache has its own key
+      # and is never restored by the test job above.
+      - name: Set up Go
+        id: setup-go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.1"
+          cache: false
+
+      - name: Locate Go caches
+        id: go-paths
+        shell: bash
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go caches
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.build }}
+            ${{ steps.go-paths.outputs.mod }}
+          key: go-os-exiftool-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+          restore-keys: go-os-exiftool-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-
+
+      # The runner's Perl: system Perl on Linux and macOS, Strawberry Perl on
+      # Windows. cpm is tried first, and cpanm if cpm fails.
+      - name: Install ExifTool
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = Join-Path $env:RUNNER_TEMP 'exiftool'
+          try {
+            $cpm = Join-Path $env:RUNNER_TEMP 'cpm'
+            Invoke-WebRequest https://raw.githubusercontent.com/skaji/cpm/main/cpm -OutFile $cpm
+            perl $cpm install --show-build-log-on-failure -L $dir Image::ExifTool
+          } catch {
+            Write-Host "cpm failed: $_"
+            Write-Host 'Installing with cpanm'
+            $cpanm = Join-Path $env:RUNNER_TEMP 'cpanm'
+            Invoke-WebRequest https://cpanmin.us -OutFile $cpanm
+            perl $cpanm --notest -L $dir Image::ExifTool
+          }
+          Join-Path $dir 'bin' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "PERL5LIB=$(Join-Path $dir 'lib' 'perl5')" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          # The Perl that installed ExifTool, for the Windows test step.
+          "PERL_BIN=$(Split-Path (Get-Command perl).Source)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Check ExifTool
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = (Get-Command exiftool).Source
+          $v = (& exiftool -ver).Trim()
+          Write-Host "exiftool $v at $exe"
+          if ([double]::Parse($v, [cultureinfo]::InvariantCulture) -lt 13.00) {
+            throw "exiftool $v is older than 13.00"
+          }
+
+      - name: Build
+        shell: bash
+        run: go build -tags onlyExternalExifTool -o "$RUNNER_TEMP/sfpg-os-exiftool" .
+
+      # On Windows, Git Bash puts Git's own Perl ahead of the inherited PATH,
+      # and exiftool.bat runs the first perl on PATH. Git's Perl cannot run it,
+      # so the Perl that installed ExifTool goes first.
+      - name: Run Tests
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            PATH="$(cygpath -u "$PERL_BIN"):$PATH"
+          fi
+          go test -p 2 -tags "integration onlyExternalExifTool" ./...
+
+  test-freebsd:
+    name: Test (freebsd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      # The Go build and module caches live in .ci-cache in the workspace, which
+      # the VM action copies into the VM and back. go test ./... ignores
+      # directories that start with a dot.
+      - name: Cache Go build and module caches (FreeBSD)
+        uses: actions/cache@v6
+        with:
+          path: .ci-cache
+          key: go-freebsd-${{ hashFiles('go.sum') }}
+          restore-keys: go-freebsd-
+
+      - name: Run Tests in FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          mem: 12288
+          usesh: true
+          prepare: pkg install -y go git
+          # The VM runs as root, which bypasses file permissions; run the tests
+          # as an unprivileged user so permission checks are exercised.
+          # -modcacherw keeps the module cache writable for the copy back.
+          run: |
+            pw useradd -n ci -m -s /bin/sh
+            mkdir -p .ci-cache
+            chown -R ci .
+            su -l ci -c "cd '$PWD' && export GOCACHE='$PWD/.ci-cache/gocache' GOMODCACHE='$PWD/.ci-cache/gomodcache' GOFLAGS=-modcacherw && go version && SEPG_SESSION_SECURE=false go test -p 2 -tags integration ./..."
+
+  # test-os-exiftool on FreeBSD, which has no hosted runner: the build without
+  # the embedded ExifTool, against the current CPAN release, in a VM.
+  test-os-exiftool-freebsd:
+    name: Test os-exiftool (freebsd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Cache Go build and module caches (FreeBSD os-exiftool)
+        uses: actions/cache@v6
+        with:
+          path: .ci-cache
+          key: go-os-exiftool-freebsd-${{ hashFiles('go.sum') }}
+          restore-keys: go-os-exiftool-freebsd-
+
+      # ExifTool is installed with cpm and the VM's Perl as root, then the
+      # build and tests run as an unprivileged user, as in test-freebsd.
+      - name: Run Tests in FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          mem: 12288
+          usesh: true
+          prepare: pkg install -y go git perl5 curl
+          run: |
+            set -e
+            curl -fsSL -o /tmp/cpm https://raw.githubusercontent.com/skaji/cpm/main/cpm
+            perl /tmp/cpm install --show-build-log-on-failure -L /opt/exiftool Image::ExifTool
+            v=$(PERL5LIB=/opt/exiftool/lib/perl5 /opt/exiftool/bin/exiftool -ver)
+            echo "exiftool $v at /opt/exiftool/bin/exiftool"
+            awk -v v="$v" 'BEGIN { exit !(v + 0 >= 13.00) }' || { echo "exiftool $v is older than 13.00"; exit 1; }
+            pw useradd -n ci -m -s /bin/sh
+            mkdir -p .ci-cache
+            chown -R ci .
+            su -l ci -c "cd '$PWD' && export PATH=/opt/exiftool/bin:\$PATH PERL5LIB=/opt/exiftool/lib/perl5 GOCACHE='$PWD/.ci-cache/gocache' GOMODCACHE='$PWD/.ci-cache/gomodcache' GOFLAGS=-modcacherw && go version && go build -tags onlyExternalExifTool -o /tmp/sfpg-os-exiftool . && SEPG_SESSION_SECURE=false go test -p 2 -tags 'integration onlyExternalExifTool' ./..."

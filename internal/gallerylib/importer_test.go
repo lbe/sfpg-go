@@ -18,11 +18,19 @@ import (
 
 	"github.com/lbe/sfpg-go/internal/gallerydb"
 	"github.com/lbe/sfpg-go/internal/gallerylib"
+	"github.com/lbe/sfpg-go/internal/testdb/gallerytest"
 	"github.com/lbe/sfpg-go/migrations"
 )
 
 func setupTestDB(t *testing.T) (*sql.DB, *gallerydb.CustomQueries, context.Context) {
-	return gallerydb.SetupTestDBForTests(t)
+	t.Helper()
+	db := gallerytest.SharedDB(t)
+	ctx := context.Background()
+	q, err := gallerydb.PrepareCustomQueries(ctx, db)
+	if err != nil {
+		t.Fatalf("PrepareCustomQueries: %v", err)
+	}
+	return db, q, ctx
 }
 
 func createTestThumbnail(t *testing.T, q *gallerydb.CustomQueries, ctx context.Context, folderName, fileName string) int64 {
@@ -835,7 +843,7 @@ func TestUpdateFolderTileChain_ExistingTileStops(t *testing.T) {
 }
 
 func TestUpdateFolderTileChain_GetFolderError(t *testing.T) {
-	db := gallerydb.NewIsolatedTestSQLDBForTests(t)
+	db := gallerytest.IsolatedDB(t)
 	ctx := context.Background()
 	q, err := gallerydb.PrepareCustomQueries(ctx, db)
 	if err != nil {
@@ -914,7 +922,7 @@ func TestUpsertPathChain_FolderMtime(t *testing.T) {
 
 	// Create root folder first
 	rootMtime := time.Now().Unix()
-	rootID, err := imp.CreateRootFolderEntry(ctx, rootMtime)
+	_, err := imp.CreateRootFolderEntry(ctx, rootMtime)
 	if err != nil {
 		t.Fatalf("CreateRootFolderEntry failed: %v", err)
 	}
@@ -952,17 +960,13 @@ func TestUpsertPathChain_FolderMtime(t *testing.T) {
 		t.Fatal("expected non-zero file ID")
 	}
 
-	// Get the intermediate folder and verify mtime was stored
-	rows, err := q.GetGalleryFolderThumbRowsByParentID(ctx, sql.NullInt64{Int64: rootID, Valid: true})
+	// Get the intermediate folder by its path and verify mtime was stored
+	subFolder, err := q.GetFolderByPath(ctx, filepath.ToSlash(filepath.Dir(normalizedPath)))
 	if err != nil {
-		t.Fatalf("failed to get folder thumb rows: %v", err)
+		t.Fatalf("failed to get intermediate folder: %v", err)
 	}
-	if len(rows) != 1 {
-		t.Fatalf("expected 1 intermediate folder, got %d", len(rows))
-	}
-	subFolder, err := q.GetFolderViewByID(ctx, rows[0].ID)
-	if err != nil {
-		t.Fatalf("failed to get folder view: %v", err)
+	if file.FolderID != (sql.NullInt64{Int64: subFolder.ID, Valid: true}) {
+		t.Fatalf("file folder = %+v, want intermediate folder %d", file.FolderID, subFolder.ID)
 	}
 	if !subFolder.Mtime.Valid {
 		t.Error("expected intermediate folder Mtime to be valid, got NULL")

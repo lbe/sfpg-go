@@ -49,6 +49,7 @@ func TestLoadConfig_CompleteStateAfterFreshDatabase(t *testing.T) {
 	app.SetConfig(config.DefaultConfig())
 
 	app.setDB()
+	t.Cleanup(app.closeDatabasePools)
 	app.setConfigDefaults()
 
 	// Action: Load config from fresh database
@@ -228,7 +229,7 @@ func TestDBPoolPrecedence_ConfigLoadedAfterPoolCreation(t *testing.T) {
 // TestDBPoolMonitorBootstrap_NilSetDBLoadDefaultsLiveInterval verifies that a
 // nil-config setDB bootstrap starts the RW/RO pool monitors at the default 1m
 // interval (not 0), and that a subsequent reconfigure with default limits
-// (100/10/1m) leaves the live interval at 1m.
+// (100/1/1m) leaves the live interval at 1m.
 func TestDBPoolMonitorBootstrap_NilSetDBLoadDefaultsLiveInterval(t *testing.T) {
 	tempDir := t.TempDir()
 
@@ -245,7 +246,7 @@ func TestDBPoolMonitorBootstrap_NilSetDBLoadDefaultsLiveInterval(t *testing.T) {
 	app.setupBootstrapLogging()
 
 	// setDB with Config == nil must bootstrap pools with default limits
-	// (100/10/1m), not a zero monitor interval.
+	// (100/1/1m), not a zero monitor interval.
 	app.setDB()
 
 	defaultInterval := config.DefaultConfig().DBPoolMonitorInterval
@@ -253,8 +254,8 @@ func TestDBPoolMonitorBootstrap_NilSetDBLoadDefaultsLiveInterval(t *testing.T) {
 		if got := pool.Config.MaxConnections; got != 100 {
 			t.Errorf("%s pool MaxConnections = %d, want 100", name, got)
 		}
-		if got := pool.Config.MinIdleConnections; got != 10 {
-			t.Errorf("%s pool MinIdleConnections = %d, want 10", name, got)
+		if got := pool.Config.MinIdleConnections; got != 1 {
+			t.Errorf("%s pool MinIdleConnections = %d, want 1", name, got)
 		}
 		if got := pool.Config.MonitorInterval; got != defaultInterval {
 			t.Errorf("%s pool MonitorInterval = %s, want %s (nil-config bootstrap)", name, got, defaultInterval)
@@ -281,8 +282,6 @@ func TestDBPoolMonitorBootstrap_NilSetDBLoadDefaultsLiveInterval(t *testing.T) {
 
 // --- merged from config_restart_persistence_integration_test.go ---
 func TestConfigPersistence_AfterRestart_SiteNamePersist(t *testing.T) {
-	setenvForTest(t, "SEPG_SESSION_SECURE", "false")
-
 	app1 := CreateApp(t)
 	defer func() {
 		if app1 != nil {
@@ -666,8 +665,6 @@ log-level: "warn"
 // --- moved from server_e2e_test.go (DB config → runtime behavior) ---
 func TestIntegration_DBConfig_HTTPCacheDisableActuallyDisablesCaching(t *testing.T) {
 	tempDir := t.TempDir()
-	ss := "test-session-secret-with-min-32-bytes"
-	setenvForTest(t, "SEPG_SESSION_SECRET", ss)
 
 	// Pre-populate database with enable_http_cache=false BEFORE creating app
 	// (simulates config saved in previous run)
@@ -701,6 +698,7 @@ func TestIntegration_DBConfig_HTTPCacheDisableActuallyDisablesCaching(t *testing
 	app := New(getopt.Opt{}, "x.y.z")
 	app.setRootDir(&tempDir)
 	app.setDB()
+	t.Cleanup(app.closeDatabasePools)
 
 	// Load config from database (this is where enable_http_cache=false should be picked up)
 	app.ConfigManager.Config = config.DefaultConfig()
@@ -795,8 +793,6 @@ func TestIntegration_DBConfig_ListenerPortChangeRequiresRestart(t *testing.T) {
 // TestIntegration_ConfigPost_LogLevelUpdatesLoggerNoRestart verifies POST /config
 // with a log-level-only change hot-reloads the logger and does not require restart.
 func TestIntegration_ConfigPost_LogLevelUpdatesLoggerNoRestart(t *testing.T) {
-	setenvForTest(t, "SEPG_SESSION_SECURE", "false")
-
 	app := CreateApp(t)
 	defer app.Shutdown()
 
@@ -870,8 +866,6 @@ func TestIntegration_ConfigPost_LogLevelUpdatesLoggerNoRestart(t *testing.T) {
 // fields round-trip: POST /config persists them to the DB and GET /config
 // renders the saved values in the session tab inputs.
 func TestConfigPersistence_LoginSecurityFields(t *testing.T) {
-	setenvForTest(t, "SEPG_SESSION_SECURE", "false")
-
 	app := CreateApp(t)
 	defer app.Shutdown()
 

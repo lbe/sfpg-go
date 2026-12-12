@@ -1126,6 +1126,7 @@ func TestBootstrapConfig_SavedToDatabaseOnInit(t *testing.T) {
 
 	// Initialize database
 	app.setDB()
+	t.Cleanup(app.closeDatabasePools)
 
 	// Action: Call setConfigDefaults (which saves bootstrap config)
 	app.setConfigDefaults()
@@ -1185,6 +1186,7 @@ func TestBootstrapConfig_NotReinsertedOnSecondInit(t *testing.T) {
 
 	// Initialize database
 	app.setDB()
+	t.Cleanup(app.closeDatabasePools)
 
 	// Call setConfigDefaults once
 	app.setConfigDefaults()
@@ -1233,6 +1235,7 @@ func TestBootstrapConfig_UsedInLoadConfig(t *testing.T) {
 	app1.rootDir = tmpDir
 
 	app1.setDB()
+	t.Cleanup(app1.closeDatabasePools)
 	app1.setConfigDefaults()
 
 	// Verify bootstrap config was saved

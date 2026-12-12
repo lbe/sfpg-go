@@ -99,6 +99,7 @@ func TestRuntimeManager_ExecRestart_Success(t *testing.T) {
 		gotEnv = env
 		return nil
 	}
+	m.testSeams.Exit = func(int) {}
 
 	m.ExecRestart("")
 
@@ -134,6 +135,7 @@ func TestRuntimeManager_ExecRestart_InjectsSkipEnv(t *testing.T) {
 		gotEnv = append([]string(nil), env...)
 		return nil
 	}
+	m.testSeams.Exit = func(int) {}
 
 	m.ExecRestart("")
 
@@ -156,6 +158,7 @@ func TestRuntimeManager_ExecRestart_InjectsLogFile(t *testing.T) {
 		gotEnv = append([]string(nil), env...)
 		return nil
 	}
+	m.testSeams.Exit = func(int) {}
 
 	m.ExecRestart(wantLog)
 
@@ -279,6 +282,25 @@ func TestRuntimeManager_ExecRestart_ExecError(t *testing.T) {
 	}
 }
 
+// TestRuntimeManager_ExecRestart_SuccessExitsZero verifies that when the
+// replacement starts without error (Windows), the current process exits 0.
+func TestRuntimeManager_ExecRestart_SuccessExitsZero(t *testing.T) {
+	t.Parallel()
+	m := NewRuntimeManager(context.Background())
+
+	m.testSeams.Executable = func() (string, error) { return "/test/exe", nil }
+	m.testSeams.ExecCommand = func(string, []string, []string) error { return nil }
+
+	var exitCodes []int
+	m.testSeams.Exit = func(code int) { exitCodes = append(exitCodes, code) }
+
+	m.ExecRestart("")
+
+	if len(exitCodes) != 1 || exitCodes[0] != 0 {
+		t.Errorf("exit calls = %v, want exactly [0]", exitCodes)
+	}
+}
+
 func TestRuntimeManager_GalleryStats_NeverNil(t *testing.T) {
 	t.Parallel()
 	m := NewRuntimeManager(context.Background())
@@ -367,5 +389,24 @@ func TestRuntimeManager_Serve_SkipsListenWhenRestartRequested(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for Serve to skip listen and return")
+	}
+}
+
+// TestRuntimeManager_TriggerRestart_RefusedAfterStop verifies that a restart
+// requested before stop is recorded, and one requested after stop is not.
+func TestRuntimeManager_TriggerRestart_RefusedAfterStop(t *testing.T) {
+	t.Parallel()
+
+	running := NewRuntimeManager(context.Background())
+	running.TriggerRestart()
+	if !running.IsRestartRequested() {
+		t.Error("TriggerRestart before stop must request a restart")
+	}
+
+	stopped := NewRuntimeManager(context.Background())
+	stopped.stop()
+	stopped.TriggerRestart()
+	if stopped.IsRestartRequested() {
+		t.Error("TriggerRestart after stop must not request a restart")
 	}
 }

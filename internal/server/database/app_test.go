@@ -6,9 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lbe/sfpg-go/internal/testdb/gallerytest"
 
 	_ "github.com/ncruces/go-sqlite3/driver"
 
@@ -18,10 +21,10 @@ import (
 
 func copyTestDBFixture(t *testing.T, mainDB, thumbsDB string) {
 	t.Helper()
-	if err := dbconnpool.CopyMainTestDatabaseTo(mainDB); err != nil {
+	if err := gallerytest.CopyMainTestDatabaseTo(mainDB); err != nil {
 		t.Fatalf("CopyMainTestDatabaseTo: %v", err)
 	}
-	if err := dbconnpool.CopyThumbsTestDatabaseTo(thumbsDB); err != nil {
+	if err := gallerytest.CopyThumbsTestDatabaseTo(thumbsDB); err != nil {
 		t.Fatalf("CopyThumbsTestDatabaseTo: %v", err)
 	}
 }
@@ -99,6 +102,9 @@ func TestSetDirectories(t *testing.T) {
 // TestSetup_DBFilePermissions verifies that Setup creates the main and thumbs
 // database files with mode 0664.
 func TestSetup_DBFilePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows file modes report only the read-only attribute")
+	}
 	tempDir := t.TempDir()
 
 	ctx := context.Background()
@@ -222,14 +228,14 @@ func TestCreateDatabasePools(t *testing.T) {
 		t.Fatalf("pools not created")
 	}
 
-	// Nil config must fall back to DefaultConfig limits (100/10/1m).
+	// Nil config must fall back to DefaultConfig limits (100/1/1m).
 	defaultInterval := config.DefaultConfig().DBPoolMonitorInterval
 	for name, pool := range map[string]*dbconnpool.DbSQLConnPool{"RW": dbRwPool, "RO": dbRoPool} {
 		if got := pool.Config.MaxConnections; got != 100 {
 			t.Errorf("%s pool MaxConnections = %d, want 100", name, got)
 		}
-		if got := pool.Config.MinIdleConnections; got != 10 {
-			t.Errorf("%s pool MinIdleConnections = %d, want 10", name, got)
+		if got := pool.Config.MinIdleConnections; got != 1 {
+			t.Errorf("%s pool MinIdleConnections = %d, want 1", name, got)
 		}
 		if got := pool.Config.MonitorInterval; got != defaultInterval {
 			t.Errorf("%s pool MonitorInterval = %s, want %s", name, got, defaultInterval)

@@ -25,22 +25,12 @@ import (
 	"github.com/lbe/sfpg-go/internal/gallerydb"
 	"github.com/lbe/sfpg-go/internal/getopt"
 	"github.com/lbe/sfpg-go/internal/server/config"
-	"github.com/lbe/sfpg-go/internal/server/files"
 	"github.com/lbe/sfpg-go/internal/server/session"
 	"github.com/lbe/sfpg-go/internal/server/ui"
 	"github.com/lbe/sfpg-go/internal/testutil"
 )
 
 // --- merged from middleware_wiring_integration_test.go ---
-func contains(header, value string) bool {
-	parts := strings.SplitSeq(header, ",")
-	for part := range parts {
-		if strings.TrimSpace(part) == value {
-			return true
-		}
-	}
-	return false
-}
 
 // createAppWithRouter returns a full app and its router for middleware/router tests.
 func createAppWithRouter(t testing.TB, opts ...AppOption) (*App, http.Handler) {
@@ -162,7 +152,6 @@ func TestGetRouter_MiddlewareOrdering(t *testing.T) {
 // HIT on /gallery/1 does not replay authenticated admin chrome to an anonymous client.
 // Gallery full-page HTML must stay auth-agnostic; admin links load only via HTMX hamburger.
 func TestIntegration_GalleryCache_AnonymousDoesNotReceiveAuthBody(t *testing.T) {
-	setenvForTest(t, "SEPG_SESSION_SECURE", "false")
 	opt := getopt.Opt{}
 	opt.SessionSecret.String = "gallery-cache-auth-isolation-test-secret-32b"
 	opt.SessionSecret.IsSet = true
@@ -235,7 +224,6 @@ func integrationTestHasAnchorHref(n *html.Node, href string) bool {
 }
 
 func TestIntegration_HTMLPartialRoutes_CacheHitPreservesContentType(t *testing.T) {
-	setenvForTest(t, "SEPG_SESSION_SECURE", "false")
 	opt := getopt.Opt{}
 	opt.SessionSecret.String = "gallery-cache-auth-isolation-test-secret-32b"
 	opt.SessionSecret.IsSet = true
@@ -398,7 +386,6 @@ func TestIntegration_HTMLPartialRoutes_CacheHitPreservesContentType(t *testing.T
 
 func TestIntegration_ConfigCache_ServerUsesConfig(t *testing.T) {
 	t.Parallel()
-	setenvForTest(t, "SEPG_SESSION_SECURE", "false")
 	app := CreateApp(t)
 	defer app.Shutdown()
 
@@ -413,11 +400,12 @@ func TestIntegration_ConfigCache_ServerUsesConfig(t *testing.T) {
 	app.opt.EnableHTTPCache = getopt.OptBool{Bool: true, IsSet: true}
 
 	// Release the existing batcher's dque flock before recreating pools.
-	if app.writeBatcher != nil {
-		app.writeBatcher.Close()
+	if app.writer != nil {
+		_ = app.writer.Close()
 	}
 
-	app.setDB() // This will call createDatabasePools which initializes cache middleware
+	app.closeDatabasePools() // setDB opens new pools in their place
+	app.setDB()              // This will call createDatabasePools which initializes cache middleware
 
 	ts := httptest.NewServer(app.getRouter())
 	defer ts.Close()
@@ -652,9 +640,9 @@ func TestCrossOriginProtection_SafeMethodsFull(t *testing.T) {
 }
 
 func TestSessionSecurity_HttpOnly(t *testing.T) {
-	t.Setenv("SEPG_SESSION_HTTPONLY", "true")
+	opt := getopt.Opt{SessionHttpOnly: getopt.OptBool{Bool: true, IsSet: true}}
 
-	app, server := createAppWithServer(t)
+	app, server := createAppWithServer(t, WithGetoptOpt(opt))
 	defer app.Shutdown()
 	defer server.Close()
 
@@ -707,9 +695,9 @@ func TestSessionSecurity_HttpOnly(t *testing.T) {
 }
 
 func TestSessionSecurity_Secure(t *testing.T) {
-	t.Setenv("SEPG_SESSION_SECURE", "true")
+	opt := getopt.Opt{SessionSecure: getopt.OptBool{Bool: true, IsSet: true}}
 
-	app, server := createAppWithServer(t)
+	app, server := createAppWithServer(t, WithGetoptOpt(opt))
 	defer app.Shutdown()
 	defer server.Close()
 
@@ -1242,20 +1230,11 @@ func TestIntegration_TriggerDiscovery_RebuildsFileFolderIndex(t *testing.T) {
 	app := CreateApp(t)
 	defer app.Shutdown()
 
-	// ensureProcessingStats so waitForFileProcessingDrain does not short-circuit.
-	ensureProcessingStats(app.SubsystemManager)
-
-	// Start pool with processingStats wired in so drain polls real counters.
+	// The run's workers process the walked files before the rebuild.
 	app.SubsystemManager.pool.MinWorkers = 1
 	app.SubsystemManager.pool.MaxWorkers = 1
 	app.RuntimeManager.poolDone = make(chan struct{})
-	pf := files.NewPoolFuncWithProcessor(app.SubsystemManager.fileProcessor,
-		app.SubsystemManager.q, app.normalizedImagesDir, removeImagesDirPrefix,
-		app.SubsystemManager.processingStats, nil)
-	go func() {
-		defer close(app.RuntimeManager.poolDone)
-		app.SubsystemManager.pool.StartWorkerPool(pf, app.dbRoPool, app.dbRwPool, app.SubsystemManager.q.Len)
-	}()
+	app.SubsystemManager.StartPool(app.RuntimeManager.poolDone)
 
 	// Copy 3 JPEGs into a subfolder so they share a folder_id.
 	src := "../../testdata/thumbnail/no-exif-thumb.jpg"
@@ -1283,8 +1262,6 @@ func TestIntegration_TriggerDiscovery_RebuildsFileFolderIndex(t *testing.T) {
 	copyJPEG(filepath.Join(subDir, "a-first.jpg"))
 	copyJPEG(filepath.Join(subDir, "b-middle.jpg"))
 	copyJPEG(filepath.Join(subDir, "c-last.jpg"))
-
-	app.testSeams.RebuildFileFolderIndex = nil // real rebuild
 
 	// Single TriggerDiscovery: walk → drain (pool processes files) → rebuild.
 	if err := app.TriggerDiscovery(context.Background()); err != nil {
@@ -1381,7 +1358,6 @@ func TestIntegration_TriggerDiscovery_RebuildsFileFolderIndex(t *testing.T) {
 }
 
 func TestIntegration_PprofLoopbackAndAuth(t *testing.T) {
-	setenvForTest(t, "SEPG_SESSION_SECURE", "false")
 	app := CreateApp(t)
 	defer app.Shutdown()
 	router := app.getRouter()
@@ -1433,8 +1409,6 @@ func TestIntegration_PprofLoopbackAndAuth(t *testing.T) {
 // login_rate_limit_per_ip=2 (which clears prior history), the third login
 // POST from the same IP returns 429.
 func TestLoginRateLimitPerIP_Returns429AfterLimit(t *testing.T) {
-	setenvForTest(t, "SEPG_SESSION_SECURE", "false")
-
 	app := CreateApp(t)
 	defer app.Shutdown()
 

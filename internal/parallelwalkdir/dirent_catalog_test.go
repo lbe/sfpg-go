@@ -8,11 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"testing"
 
 	"github.com/lbe/sfpg-go/internal/parallelwalkdir"
-	"github.com/lbe/sfpg-go/internal/server/files"
+	"github.com/lbe/sfpg-go/internal/testutil"
 )
 
 var catalogWalkImageInclude = regexp.MustCompile(`(?i)(?:jpe?g|gif|png)$`)
@@ -94,31 +95,6 @@ func TestNewWalker_DirEntCatalog_composesWithBasenameIncludeAndSizeNotZero(t *te
 	)
 }
 
-func TestNewWalker_DirEntCatalog_panicsWithRegexpInclude(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("expected panic")
-		}
-	}()
-	parallelwalkdir.NewWalker(
-		parallelwalkdir.WithRegexpInclude(regexp.MustCompile(".")),
-		parallelwalkdir.WithSizeNotZero(),
-		parallelwalkdir.WithDirEntCatalog(noopGetMap, noopCheck),
-	)
-}
-
-func TestNewWalker_DirEntCatalog_panicsWithValidationFunc(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("expected panic")
-		}
-	}()
-	parallelwalkdir.NewWalker(
-		parallelwalkdir.WithValidationFunc(func(_ []byte, _ fs.FileInfo) bool { return true }),
-		parallelwalkdir.WithDirEntCatalog(noopGetMap, noopCheck),
-	)
-}
-
 func TestNewWalker_DirEntCatalog_panicsWithoutBasenameInclude(t *testing.T) {
 	defer func() {
 		if recover() == nil {
@@ -169,7 +145,7 @@ func TestParallelWalk_DirEntCatalog_unchangedSkipsReport(t *testing.T) {
 			parallelwalkdir.HashPathBytes([]byte("photo.jpg")): dirEntUnchangedState(info),
 		}, nil
 	}
-	opts := catalogOpts(getMap, files.DiscoveryDirEntModifiedWithStats(nil))
+	opts := catalogOpts(getMap, unchangedCheck)
 	results, errs := drainParallelWalk(root, opts...)
 	if len(errs) != 0 || len(results) != 0 {
 		t.Fatalf("results=%d errs=%v", len(results), errs)
@@ -193,12 +169,12 @@ func TestParallelWalk_DirEntCatalog_modifiedReports(t *testing.T) {
 			parallelwalkdir.HashPathBytes([]byte("photo.jpg")): st,
 		}, nil
 	}
-	opts := catalogOpts(getMap, files.DiscoveryDirEntModifiedWithStats(nil))
+	opts := catalogOpts(getMap, unchangedCheck)
 	results, errs := drainParallelWalk(root, opts...)
 	if len(errs) != 0 || len(results) != 1 {
 		t.Fatalf("results=%d errs=%v", len(results), errs)
 	}
-	rp := string(results[0].Path)
+	rp := string(*results[0].Path)
 	if !strings.HasSuffix(rp, "photo.jpg") {
 		t.Fatalf("path %q", rp)
 	}
@@ -216,7 +192,7 @@ func TestParallelWalk_DirEntCatalog_getMapError(t *testing.T) {
 	getMap := func(_ context.Context, _ []byte) (map[parallelwalkdir.PathHash]parallelwalkdir.DirEntState, error) {
 		return nil, errors.New("boom")
 	}
-	opts := catalogOpts(getMap, files.DiscoveryDirEntModifiedWithStats(nil))
+	opts := catalogOpts(getMap, unchangedCheck)
 	results, errs := drainParallelWalk(root, opts...)
 	if len(results) != 0 || len(errs) < 1 {
 		t.Fatalf("results=%d errs=%v", len(results), errs)
@@ -256,7 +232,7 @@ func TestParallelWalk_DirEntCatalog_readDirFailOnFilePath(t *testing.T) {
 			parallelwalkdir.HashPathBytes([]byte("solo.jpg")): dirEntUnchangedState(info),
 		}, nil
 	}
-	opts := catalogOpts(getMap, files.DiscoveryDirEntModifiedWithStats(nil))
+	opts := catalogOpts(getMap, unchangedCheck)
 	results, errs := drainParallelWalk(solo, opts...)
 	if len(errs) != 0 || len(results) != 0 {
 		t.Fatalf("results=%d errs=%v", len(results), errs)
@@ -264,18 +240,13 @@ func TestParallelWalk_DirEntCatalog_readDirFailOnFilePath(t *testing.T) {
 }
 
 func TestParallelWalk_DirEntCatalog_symlinkToFileUsesBasenameKey(t *testing.T) {
-	if os.Getenv("GOOS") == "windows" {
-		t.Skip("symlinks")
-	}
 	root := t.TempDir()
 	target := filepath.Join(root, "payload.bin")
 	if err := os.WriteFile(target, []byte("jpeg"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "link.jpg")
-	if err := os.Symlink("payload.bin", link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "payload.bin", link)
 	info, err := os.Stat(link)
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +256,7 @@ func TestParallelWalk_DirEntCatalog_symlinkToFileUsesBasenameKey(t *testing.T) {
 			parallelwalkdir.HashPathBytes([]byte("link.jpg")): dirEntUnchangedState(info),
 		}, nil
 	}
-	opts := catalogOpts(getMap, files.DiscoveryDirEntModifiedWithStats(nil))
+	opts := catalogOpts(getMap, unchangedCheck)
 	results, errs := drainParallelWalk(root, opts...)
 	if len(errs) != 0 || len(results) != 0 {
 		t.Fatalf("results=%d errs=%v", len(results), errs)
@@ -314,9 +285,11 @@ func TestParallelWalk_DirEntCatalog_noSendReportedAllocs(t *testing.T) {
 	opts := []parallelwalkdir.Option{
 		parallelwalkdir.WithBasenameInclude(catalogWalkImageInclude),
 		parallelwalkdir.WithSizeNotZero(),
-		parallelwalkdir.WithWalkPathStore(parallelwalkdir.NewWalkPathStore()),
-		parallelwalkdir.WithDirEntCatalog(getMap, files.DiscoveryDirEntModifiedWithStats(nil)),
+		parallelwalkdir.WithDirEntCatalog(getMap, unchangedCheck),
 	}
+	// A GC cycle empties the walk's sync.Pools. Keep the GC off so a cycle
+	// cannot land in one measurement and not the other.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	baseline := testing.AllocsPerRun(5, func() { drainParallelWalk(emptyRoot, opts...) })
 	catalog := testing.AllocsPerRun(5, func() { drainParallelWalk(treeRoot, opts...) })
 	if catalog > baseline+2 {
@@ -334,4 +307,11 @@ func TestNewWalker_DirEntCatalog_panicsWithoutSizeNotZero(t *testing.T) {
 		parallelwalkdir.WithBasenameInclude(catalogWalkImageInclude),
 		parallelwalkdir.WithDirEntCatalog(noopGetMap, noopCheck),
 	)
+}
+
+// unchangedCheck reports a file unless the catalog has it with the same mtime
+// and size, as discovery does for valid files.
+func unchangedCheck(_ []byte, info fs.FileInfo, st parallelwalkdir.DirEntState, inMap bool) (bool, error) {
+	unchanged := inMap && st.FileIDValid && st.FileMtime == info.ModTime().Unix() && st.FileSize == info.Size()
+	return !unchanged, nil
 }

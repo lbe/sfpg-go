@@ -9,6 +9,7 @@
 package flock
 
 import (
+	"errors"
 	"syscall"
 	"unsafe"
 )
@@ -68,7 +69,7 @@ func (f *Flock) tryLock() (bool, error) {
 	if err == nil {
 		return true, nil
 	}
-	if errno, ok := err.(syscall.Errno); ok && errno == errorLockViolation {
+	if errno, ok := errors.AsType[syscall.Errno](err); ok && errno == errorLockViolation {
 		return false, nil
 	}
 	return false, err

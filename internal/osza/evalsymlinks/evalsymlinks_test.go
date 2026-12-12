@@ -1,23 +1,34 @@
-//go:build linux || darwin
-
 package evalsymlinks_test
 
 import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/lbe/sfpg-go/internal/osza"
 	"github.com/lbe/sfpg-go/internal/osza/evalsymlinks"
 	"github.com/lbe/sfpg-go/internal/osza/stat"
+	"github.com/lbe/sfpg-go/internal/testutil"
 )
 
 func copyPathBuf(path string) []byte {
 	buf := make([]byte, len(path)+1)
 	copy(buf, path)
 	return buf
+}
+
+// realTempDir returns t.TempDir() with symlinks resolved. On macOS the temp
+// directory is under /var, a symlink to /private/var.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func evalAt(path string, pathCap int, destCap int) (string, error) {
@@ -55,13 +66,9 @@ func TestEvalSymlinksAtMatchesStdlib(t *testing.T) {
 	}
 
 	linkDir := filepath.Join(root, "linkdir")
-	if err := os.Symlink(sub, linkDir); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, sub, linkDir)
 	relLink := filepath.Join(sub, "up")
-	if err := os.Symlink("..", relLink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "..", relLink)
 
 	cases := []string{
 		sub,
@@ -91,9 +98,7 @@ func TestEvalSymlinksAtRelativePath(t *testing.T) {
 	if err := os.Mkdir(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("tgt", filepath.Join(root, "rel")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "tgt", filepath.Join(root, "rel"))
 	origWD, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -121,12 +126,8 @@ func TestEvalSymlinksAtLoop(t *testing.T) {
 	root := t.TempDir()
 	a := filepath.Join(root, "a")
 	b := filepath.Join(root, "b")
-	if err := os.Symlink(b, a); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(a, b); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, b, a)
+	testutil.Symlink(t, a, b)
 
 	pathBuf := copyPathBuf(a)
 	dest := make([]byte, 4096)
@@ -143,7 +144,7 @@ func TestEvalSymlinksAtLoop(t *testing.T) {
 }
 
 func TestEvalSymlinksAtDestTooSmall(t *testing.T) {
-	root := t.TempDir()
+	root := realTempDir(t)
 	if err := os.Mkdir(filepath.Join(root, "d"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -170,15 +171,16 @@ func TestEvalSymlinksAtDestTooSmall(t *testing.T) {
 }
 
 func TestEvalSymlinksAtGrowPathBufRetry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Windows EvalSymlinksAt calls filepath.EvalSymlinks and does not resolve in pathBuf")
+	}
 	root := t.TempDir()
 	link := filepath.Join(root, "s")
 	target := filepath.Join(root, strings.Repeat("d", 80))
 	if err := os.Mkdir(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, target, link)
 	path := link
 
 	pathBuf := make([]byte, len(path)+1)
@@ -203,7 +205,7 @@ func TestEvalSymlinksAtGrowPathBufRetry(t *testing.T) {
 }
 
 func TestEvalSymlinksFacade(t *testing.T) {
-	root := t.TempDir()
+	root := realTempDir(t)
 	sub := filepath.Join(root, "d")
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)

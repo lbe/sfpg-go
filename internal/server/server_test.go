@@ -301,6 +301,7 @@ func TestReloadLoggingFromConfig(t *testing.T) {
 	app := New(getopt.Opt{
 		SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true},
 	}, "x.y.z")
+	defer app.Shutdown()
 
 	tempDir := t.TempDir()
 	app.setRootDir(&tempDir)
@@ -540,12 +541,6 @@ func TestApp_RestartRequired(t *testing.T) {
 	if !app.RestartRequired() {
 		t.Error("expected RestartRequired to be true")
 	}
-}
-
-func TestApp_ResetStats(t *testing.T) {
-	app := New(getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}, "x.y.z")
-	defer app.Shutdown()
-	app.ResetStats()
 }
 
 // --- merged from bench_test.go ---

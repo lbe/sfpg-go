@@ -19,6 +19,7 @@ help:
 	@echo "  make bench5        - Run benchmarks (5 iterations)"
 	@echo "  make build         - Cross-build sfpg + dashboard for release GOOS/GOARCH matrix"
 	@echo "  make build-one     - Build sfpg + dashboard for one GOOS/GOARCH (host default)"
+	@echo "  make build-os-exiftool-only - Cross-build sfpg without the embedded ExifTool (needs exiftool 13.00+ on PATH at runtime)"
 	@echo "  make build-assets  - Build static assets (CSS + JS) from npm sources"
 	@echo "  make clean         - Remove build artifacts"
 	@echo "  make cover         - Generate coverage report"
@@ -55,7 +56,7 @@ test-browser:
 	# Run browser-based menu/auth tests via Playwright (requires air on :8083)
 	# setup auth, then chromium (parallel) and chromium-serial (config + restart, workers=1)
 	# Skip post-suite cache batch load in global teardown (see tests/global-teardown.ts).
-	time SFPG_PW_SKIP_CACHE_BATCH=1 npx playwright test --project=chromium --project=chromium-serial --reporter=list
+	time ( SFPG_PW_SKIP_CACHE_BATCH=1 npx playwright test --project=chromium --project=chromium-serial --reporter=list )
 
 .PHONY: test-race
 test-race:
@@ -104,7 +105,7 @@ build-assets:
 	cp node_modules/htmx.org/dist/htmx.min.js web/static/js/htmx.min.js
 	cp node_modules/hyperscript.org/dist/_hyperscript.min.js web/static/js/hyperscript.min.js
 
-.PHONY: build build-one
+.PHONY: build build-one build-os-exiftool-only
 build:
 	# Cross-build sfpg and dashboard for every platform in BUILD_PLATFORMS
 	go generate ./...
@@ -115,6 +116,19 @@ build:
 		echo "==> $$os/$$arch"; \
 		GOOS=$$os GOARCH=$$arch go build -v -o "bin/sfpg-$${os}-$${arch}$${ext}" .; \
 		GOOS=$$os GOARCH=$$arch go build -v -o "bin/sfpg-dashboard-$${os}-$${arch}$${ext}" ./cmd/sfpg-go-dashboard/.; \
+	done
+
+build-os-exiftool-only:
+	# Cross-build sfpg with the onlyExternalExifTool tag for every platform in
+	# BUILD_PLATFORMS. The binary has no embedded ExifTool and needs exiftool
+	# 13.00 or later on PATH. The dashboard does not use ExifTool; use make build.
+	go generate ./...
+	@set -euo pipefail; \
+	for platform in $(BUILD_PLATFORMS); do \
+		os="$${platform%/*}"; arch="$${platform#*/}"; \
+		ext=""; [ "$$os" = "windows" ] && ext=".exe"; \
+		echo "==> $$os/$$arch"; \
+		GOOS=$$os GOARCH=$$arch go build -v -tags onlyExternalExifTool -o "bin/sfpg-$${os}-$${arch}-os-exiftool$${ext}" .; \
 	done
 
 build-one:

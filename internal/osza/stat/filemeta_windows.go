@@ -3,6 +3,7 @@
 package stat
 
 import (
+	"errors"
 	"io/fs"
 	"syscall"
 	"time"
@@ -63,7 +64,7 @@ func mapWinErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	if e, ok := err.(syscall.Errno); ok {
+	if e, ok := errors.AsType[syscall.Errno](err); ok {
 		if e == syscall.ERROR_FILE_NOT_FOUND || e == syscall.ERROR_PATH_NOT_FOUND {
 			return fs.ErrNotExist
 		}

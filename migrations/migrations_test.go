@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -22,13 +23,7 @@ func newTestMainMigrator(dbPath string) (*migrate.Migrate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create migrations source: %w", err)
 	}
-	var dsn string
-	if dbPath == ":memory:" {
-		dsn = "sqlite::memory:"
-	} else {
-		dsn = "sqlite://" + filepath.ToSlash(dbPath)
-	}
-	m, err := migrateNewWithSourceInstanceFn("iofs", d, dsn)
+	m, err := migrateNewWithSourceInstanceFn("iofs", d, "sqlite://"+filepath.ToSlash(dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("initialize migrator: %w", err)
 	}
@@ -184,17 +179,6 @@ func TestNewTestMainMigrator_Errors(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestNewTestMainMigrator_MemoryDSN(t *testing.T) {
-	m, err := newTestMainMigrator(":memory:")
-	if err != nil {
-		t.Fatalf("newTestMainMigrator(:memory:) error = %v", err)
-	}
-	if m == nil {
-		t.Fatal("expected non-nil migrator")
-	}
-	m.Close()
 }
 
 func TestNewThumbsMigrator_Errors(t *testing.T) {
@@ -480,20 +464,40 @@ func TestMigration_FileFolderIndex_Backfill(t *testing.T) {
 	t.Logf("got %d rows: %+v", len(got), got)
 }
 
-func TestNewThumbsMigrator_MemoryDSN(t *testing.T) {
-	m, err := NewThumbsMigrator(":memory:")
-	if err != nil {
-		t.Fatalf("NewThumbsMigrator(:memory:) error = %v", err)
+// TestMigrators_MemoryDSN verifies that the DSN ":memory:" migrates an
+// in-memory database and writes no file to the working directory.
+func TestMigrators_MemoryDSN(t *testing.T) {
+	for name, newMigrator := range map[string]func(string) (*migrate.Migrate, error){
+		"main":   newTestMainMigrator,
+		"thumbs": NewThumbsMigrator,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			m, err := newMigrator(":memory:")
+			if err != nil {
+				t.Fatalf("migrator(:memory:): %v", err)
+			}
+			if err = m.Up(); err != nil {
+				t.Fatalf("Up: %v", err)
+			}
+			if srcErr, dbErr := m.Close(); srcErr != nil || dbErr != nil {
+				t.Fatalf("Close: source %v, database %v", srcErr, dbErr)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				t.Errorf("migrating :memory: created %q in the working directory", e.Name())
+			}
+		})
 	}
-	if m == nil {
-		t.Fatal("expected non-nil migrator")
-	}
-	m.Close()
 }
 
 func TestMigration_022_InvalidFilesFolderID_Registered(t *testing.T) {
 	const want = "022_invalid_files_folder_id.up.sql"
-	data, err := FS.ReadFile(filepath.Join("migrations", want))
+	data, err := FS.ReadFile("migrations/" + want)
 	if err != nil {
 		t.Fatalf("embedded migration %s: %v", want, err)
 	}

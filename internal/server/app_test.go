@@ -25,6 +25,7 @@ import (
 	"github.com/lbe/sfpg-go/internal/scheduler"
 	"github.com/lbe/sfpg-go/internal/server/config"
 	"github.com/lbe/sfpg-go/internal/server/database"
+	"github.com/lbe/sfpg-go/internal/server/interfaces"
 )
 
 // --- merged from app_test.go ---
@@ -41,11 +42,6 @@ func TestNew(t *testing.T) {
 		}
 		if app.SessionAuthFacade.sessionSecret != ss {
 			t.Errorf("Expected sessionSecret to be %q, got %q", ss, app.SessionAuthFacade.sessionSecret)
-		}
-	})
-	t.Run("RebuildFileFolderIndex seam is nil", func(t *testing.T) {
-		if app.testSeams.RebuildFileFolderIndex != nil {
-			t.Fatal("New() must not stub RebuildFileFolderIndex; TriggerDiscovery would skip files.RebuildFileFolderIndex")
 		}
 	})
 }
@@ -385,8 +381,6 @@ func TestApp_UpdateConfigWithPrecedence(t *testing.T) {
 }
 
 func Test_GetAdminUsername_delegates_to_AuthService(t *testing.T) {
-	t.Setenv("SEPG_SESSION_SECRET", "test-secret-with-at-least-32-bytes-long")
-
 	app := New(getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}, "x.y.z")
 	defer app.Shutdown()
 
@@ -600,6 +594,8 @@ func (r *reconfigureFailConfigService) IncrementETag(ctx context.Context) (strin
 func validConfigWithImageDir(rootDir string) *config.Config {
 	cfg := config.DefaultConfig()
 	cfg.ImageDirectory = filepath.Join(rootDir, "Images")
+	// A startup run must not re-exec the test binary; tests that restart set it.
+	cfg.RestartAfterDiscovery = false
 	return cfg
 }
 
@@ -607,6 +603,7 @@ func TestApp_Run_ReconfigurePoolsFails(t *testing.T) {
 	tempDir := t.TempDir()
 	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -636,6 +633,7 @@ func TestApp_Run_RestoreLastKnownGood_Success(t *testing.T) {
 		RestoreLastKnownGood: getopt.OptBool{Bool: true, IsSet: true},
 	}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -676,6 +674,7 @@ func TestApp_Run_RestoreLastKnownGood_ValidateFails(t *testing.T) {
 		RestoreLastKnownGood: getopt.OptBool{Bool: true, IsSet: true},
 	}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -705,6 +704,7 @@ func TestApp_Run_RestoreLastKnownGood_SaveFails(t *testing.T) {
 		RestoreLastKnownGood: getopt.OptBool{Bool: true, IsSet: true},
 	}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -734,6 +734,7 @@ func TestApp_Run_ProfilerEnabled(t *testing.T) {
 		Profile:       getopt.OptString{String: "cpu", IsSet: true},
 	}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -769,6 +770,7 @@ func TestApp_Run_ProfilerStartError(t *testing.T) {
 		Profile:       getopt.OptString{String: "cpu", IsSet: true},
 	}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -793,6 +795,7 @@ func TestApp_Run_BuildHandlersError(t *testing.T) {
 	tempDir := t.TempDir()
 	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -820,6 +823,7 @@ func TestApp_Run_NoDiscovery_RefreshesGalleryStats(t *testing.T) {
 		RunFileDiscovery: getopt.OptBool{Bool: false, IsSet: true},
 	}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -888,6 +892,7 @@ func TestApp_Run_Shutdown_DoesNotLogCanceledScheduler(t *testing.T) {
 	tempDir := t.TempDir()
 	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -971,6 +976,113 @@ func TestStartCacheBatchLoad_AllowedWhenIdle(t *testing.T) {
 	}
 }
 
+// TestShutdown_WaitsForCacheBatchLoad verifies that Shutdown cancels a running
+// cache batch load and waits for it to return. A run that outlived Shutdown
+// held a database connection after the pools closed, and on Windows the
+// database files stayed locked.
+func TestShutdown_WaitsForCacheBatchLoad(t *testing.T) {
+	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
+	app := New(opt, "x.y.z")
+	app.testSeams.ModuleStateActive = func() (bool, error) { return false, nil }
+
+	started := make(chan struct{})
+	var returned atomic.Bool
+	app.testSeams.BatchLoadManagerRun = func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		returned.Store(true)
+		return ctx.Err()
+	}
+	if _, err := app.StartCacheBatchLoad(); err != nil {
+		t.Fatalf("StartCacheBatchLoad: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("batch load run was not invoked")
+	}
+
+	app.Shutdown()
+	if !returned.Load() {
+		t.Error("Shutdown returned before the cache batch load run returned")
+	}
+}
+
+// TestStartCacheBatchLoad_AfterShutdownDoesNotStart verifies that a request
+// that passes the discovery check while Shutdown runs does not start a cache
+// batch load after Shutdown has stopped waiting for background work.
+func TestStartCacheBatchLoad_AfterShutdownDoesNotStart(t *testing.T) {
+	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
+	app := New(opt, "x.y.z")
+
+	checking := make(chan struct{})
+	release := make(chan struct{})
+	app.testSeams.ModuleStateActive = func() (bool, error) {
+		close(checking)
+		<-release
+		return false, nil
+	}
+	var ran atomic.Bool
+	app.testSeams.BatchLoadManagerRun = func(context.Context) error {
+		ran.Store(true)
+		return nil
+	}
+
+	type startResult struct {
+		res interfaces.StartCacheBatchLoadResult
+		err error
+	}
+	done := make(chan startResult, 1)
+	go func() {
+		res, err := app.StartCacheBatchLoad()
+		done <- startResult{res, err}
+	}()
+	select {
+	case <-checking:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartCacheBatchLoad did not reach the discovery check")
+	}
+
+	app.Shutdown()
+	close(release)
+	got := <-done
+	app.RuntimeManager.wg.Wait() // a run registered after Shutdown would finish here
+
+	if got.err != nil {
+		t.Fatalf("StartCacheBatchLoad: %v", got.err)
+	}
+	if !got.res.Blocked {
+		t.Errorf("Blocked = false, want true once the app is stopping (message %q)", got.res.Message)
+	}
+	if ran.Load() {
+		t.Error("cache batch load ran after Shutdown")
+	}
+}
+
+// TestStartCacheBatchLoad_DiscoveryCheckCanceledByShutdown verifies that a
+// discovery check that fails because the app is stopping reports the stop
+// (Blocked, answered with 409) rather than an error (answered with 500).
+func TestStartCacheBatchLoad_DiscoveryCheckCanceledByShutdown(t *testing.T) {
+	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
+	app := New(opt, "x.y.z")
+	app.testSeams.ModuleStateActive = func() (bool, error) {
+		return false, fmt.Errorf("is discovery active: %w", context.Canceled)
+	}
+	app.testSeams.BatchLoadManagerRun = func(context.Context) error {
+		t.Error("cache batch load ran after Shutdown")
+		return nil
+	}
+	app.Shutdown()
+
+	res, err := app.StartCacheBatchLoad()
+	if err != nil {
+		t.Fatalf("StartCacheBatchLoad: %v, want no error once the app is stopping", err)
+	}
+	if !res.Blocked {
+		t.Errorf("Blocked = false, want true once the app is stopping (message %q)", res.Message)
+	}
+}
+
 func TestStartCacheBatchLoad_ModuleStateError(t *testing.T) {
 	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
 	app := New(opt, "x.y.z")
@@ -1009,21 +1121,25 @@ func TestApp_Run_ServeErrorPanics(t *testing.T) {
 	tempDir := t.TempDir()
 	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
+	// Run reads and writes the database before it reaches Serve, so the test
+	// uses real pools.
 	app.setRootDir(&tempDir)
-	app.dbInitializer = &fakeDatabaseInitializer{
-		setupPaths: database.DatabasePaths{Main: filepath.Join(tempDir, "DB", "sfpg.db")},
-		setupRw:    newFakePool(8, 1),
-		setupRo:    newFakePool(8, 1),
-	}
+	serveCalled := false
 	app.testSeams.Serve = func(http.Handler, string) error {
+		serveCalled = true
 		return fmt.Errorf("serve failed")
 	}
 
 	defer func() {
-		if r := recover(); r == nil {
+		r := recover()
+		if r == nil {
 			t.Fatal("expected panic when Serve fails")
+		}
+		if !serveCalled || r != "main" {
+			t.Fatalf("panic %v (Serve called: %v), want %q from the failed Serve", r, serveCalled, "main")
 		}
 	}()
 	defer app.Shutdown()
@@ -1038,6 +1154,7 @@ func TestApp_Run_RestoreLastKnownGood_DBGetFails(t *testing.T) {
 		RestoreLastKnownGood: getopt.OptBool{Bool: true, IsSet: true},
 	}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -1126,6 +1243,7 @@ func TestApp_Run_RestoreLastKnownGood_RestoreFails(t *testing.T) {
 		RestoreLastKnownGood: getopt.OptBool{Bool: true, IsSet: true},
 	}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -1155,6 +1273,7 @@ func TestApp_Run_RestoreLastKnownGood_ReconfigureFails(t *testing.T) {
 		RestoreLastKnownGood: getopt.OptBool{Bool: true, IsSet: true},
 	}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -1187,6 +1306,7 @@ func TestApp_Run_LoadConfigFails_ReconfigureDefaultsFails(t *testing.T) {
 	tempDir := t.TempDir()
 	opt := getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}
 	app := New(opt, "x.y.z")
+	failOnExec(t, app)
 	defer app.Shutdown()
 
 	app.setRootDir(&tempDir)
@@ -1316,8 +1436,6 @@ func TestApp_IncrementETag_ClearsCache(t *testing.T) {
 func TestApp_InitForIncrementETag(t *testing.T) {
 	// Use real database setup (Setup) so that DbSQLConnPool instances have
 	// a done channel and can be closed cleanly by Shutdown.
-	t.Setenv("SEPG_SESSION_SECRET", "test-secret-with-at-least-32-bytes-long")
-
 	app := New(getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}, "x.y.z")
 
 	ctx := context.Background()

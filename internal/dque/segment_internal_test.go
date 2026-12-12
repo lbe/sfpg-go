@@ -26,6 +26,7 @@ func TestSegment_AddGobEncodeFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQueueSegment failed: %s", err)
 	}
+	closeOnCleanup(t, seg)
 
 	err = seg.add(&unencodableItem{Ch: make(chan int)})
 	if err == nil {
@@ -55,6 +56,7 @@ func TestSegment_AddWriteLengthFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQueueSegment failed: %s", err)
 	}
+	closeOnCleanup(t, seg)
 
 	err = seg.add(&item1{Name: "x"})
 	if err == nil {
@@ -87,6 +89,7 @@ func TestSegment_AddWriteObjectFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQueueSegment failed: %s", err)
 	}
+	closeOnCleanup(t, seg)
 
 	err = seg.add(&item1{Name: "x"})
 	if err == nil {
@@ -114,6 +117,7 @@ func TestSegment_AddSyncFailsRollsBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQueueSegment failed: %s", err)
 	}
+	closeOnCleanup(t, seg)
 
 	err = seg.add(&item1{Name: "x"})
 	if err == nil {
@@ -141,6 +145,7 @@ func TestSegment_DeleteCloseFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQueueSegment failed: %s", err)
 	}
+	closeOnCleanup(t, seg)
 
 	err = seg.delete()
 	if err == nil {
@@ -165,6 +170,7 @@ func TestSegment_DeleteRemoveFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQueueSegment failed: %s", err)
 	}
+	closeOnCleanup(t, seg)
 
 	err = seg.delete()
 	if err == nil {

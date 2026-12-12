@@ -83,7 +83,6 @@ func BenchmarkParallelWalkDiscoveryImages(b *testing.B) {
 		walker := NewWalker(
 			WithBasenameInclude(benchWalkImageIncludeRegexp),
 			WithSizeNotZero(),
-			WithWalkPathStore(NewWalkPathStore()),
 		)
 		results, errs := walker.ParallelWalk(root)
 
@@ -97,7 +96,7 @@ func BenchmarkParallelWalkDiscoveryImages(b *testing.B) {
 
 		for rf := range results {
 			fileCount.Add(1)
-			_ = rf.Path
+			PathPool.Put(rf.Path)
 			_ = rf.ModTimeUnix
 			_ = rf.SizeBytes
 		}
@@ -134,7 +133,6 @@ func BenchmarkParallelWalkDiscoveryImagesDirEntUnchanged(b *testing.B) {
 		walker := NewWalker(
 			WithBasenameInclude(benchWalkImageIncludeRegexp),
 			WithSizeNotZero(),
-			WithWalkPathStore(NewWalkPathStore()),
 			WithDirEntCatalog(getMap, check),
 		)
 		results, errs := walker.ParallelWalk(root)
@@ -149,7 +147,7 @@ func BenchmarkParallelWalkDiscoveryImagesDirEntUnchanged(b *testing.B) {
 
 		for rf := range results {
 			fileCount.Add(1)
-			_ = rf.Path
+			PathPool.Put(rf.Path)
 			_ = rf.ModTimeUnix
 			_ = rf.SizeBytes
 		}
@@ -182,22 +180,13 @@ func BenchmarkIncludeFilter_Bytes_Discovery_PerWalk(b *testing.B) {
 	benchmarkIncludeFilterParallelOneWalk(b, names, basenameIncludeForRegexp(benchWalkImageIncludeRegexp))
 }
 
-func BenchmarkIncludeFilter_stdlib_WalkerInclude_PerWalk(b *testing.B) {
-	names := discoveryWalkFileBasenamesFromEnv()
-	if len(names) == 0 {
-		b.Skip("set SFPG_WALK_BENCH_ROOT")
-	}
-	w := NewWalker(WithRegexpInclude(benchWalkImageIncludeRegexp))
-	benchmarkIncludeFilterParallelOneWalk(b, names, w.includeBasenameMatchesBytes)
-}
-
 func BenchmarkIncludeFilter_Bytes_WalkerInclude_PerWalk(b *testing.B) {
 	names := discoveryWalkFileBasenamesFromEnv()
 	if len(names) == 0 {
 		b.Skip("set SFPG_WALK_BENCH_ROOT")
 	}
 	w := NewWalker(WithBasenameInclude(benchWalkImageIncludeRegexp))
-	benchmarkIncludeFilterParallelOneWalk(b, names, w.includeBasenameMatchesBytes)
+	benchmarkIncludeFilterParallelOneWalk(b, names, w.basenameInclude)
 }
 
 func benchmarkIncludeFilterParallelOneWalk(b *testing.B, names [][]byte, match func([]byte) bool) {

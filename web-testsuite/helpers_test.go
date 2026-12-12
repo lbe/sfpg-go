@@ -461,13 +461,23 @@ func fileParam(t *testing.T) string {
 	return fileID
 }
 
+// wsaECONNRESET and wsaECONNREFUSED are the Windows Sockets errors for a reset
+// and a refused connection. On Windows they do not match syscall.ECONNRESET
+// and syscall.ECONNREFUSED. No other system returns these values.
+const (
+	wsaECONNRESET   = syscall.Errno(10054)
+	wsaECONNREFUSED = syscall.Errno(10061)
+)
+
 // serverDownTransportError reports whether err indicates the server is not
 // accepting connections (old process gone, new process not yet listening).
 func serverDownTransportError(err error) bool {
 	var opErr *net.OpError
 	if errors.As(err, &opErr) {
-		if errors.Is(opErr.Err, syscall.ECONNREFUSED) || errors.Is(opErr.Err, syscall.ECONNRESET) {
-			return true
+		for _, target := range []error{syscall.ECONNREFUSED, syscall.ECONNRESET, wsaECONNREFUSED, wsaECONNRESET} {
+			if errors.Is(opErr.Err, target) {
+				return true
+			}
 		}
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "connection refused")
