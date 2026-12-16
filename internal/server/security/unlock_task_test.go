@@ -73,10 +73,3 @@ func TestUnlockAccountTask_Run(t *testing.T) {
 		})
 	}
 }
-
-func TestUnlockAccountTask_ImplementsSchedulerTask(t *testing.T) {
-	// Compile-time check that UnlockAccountTask implements the scheduler.Task interface
-	var _ interface {
-		Run(ctx context.Context) error
-	} = (*UnlockAccountTask)(nil)
-}

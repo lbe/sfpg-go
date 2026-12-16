@@ -90,20 +90,6 @@ func TestDashboardHandlers_DashboardGet_Authorized(t *testing.T) {
 	}
 }
 
-func TestNewDashboardHandlers(t *testing.T) {
-	sessionMgr := &mockSessionManager{}
-
-	handlers := NewDashboardHandlers(sessionMgr, nil, &mockServerControl{}, nil, nil)
-
-	if handlers == nil {
-		t.Fatal("NewDashboardHandlers returned nil")
-	}
-
-	if handlers.sessionManager != sessionMgr {
-		t.Error("sessionManager not set correctly")
-	}
-}
-
 func TestDashboardHandlers_DashboardGet_HTMXPartial(t *testing.T) {
 	// Initialize templates for this test
 	if err := ui.ParseTemplates(web.FS); err != nil {

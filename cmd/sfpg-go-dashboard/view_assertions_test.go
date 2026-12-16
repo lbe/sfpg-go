@@ -70,25 +70,3 @@ func assertPlainNotSameRow(t *testing.T, view, first, second string) {
 		}
 	}
 }
-
-func TestStripANSI(t *testing.T) {
-	const raw = "\x1b[31mhello\x1b[0m world"
-	if got := stripANSI(raw); got != "hello world" {
-		t.Fatalf("stripANSI() = %q, want %q", got, "hello world")
-	}
-}
-
-func TestAssertPlainIncludes(t *testing.T) {
-	assertPlainIncludes(t, "plain text", "plain")
-	assertPlainIncludes(t, "\x1b[1mbold\x1b[0m value", "bold")
-}
-
-func TestAssertPlainExcludes(t *testing.T) {
-	assertPlainExcludes(t, "plain text", "missing")
-	assertPlainExcludes(t, "\x1b[1mbold\x1b[0m value", "absent")
-}
-
-func TestAssertPlainAppearsBefore(t *testing.T) {
-	assertPlainAppearsBefore(t, "Gallery Statistics\nFile Processing", "Gallery Statistics", "File Processing")
-	assertPlainAppearsBefore(t, "\x1b[1mGallery Statistics\x1b[0m\nFile Processing", "Gallery Statistics", "File Processing")
-}

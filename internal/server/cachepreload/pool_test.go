@@ -1,7 +1,6 @@
 package cachepreload
 
 import (
-	"fmt"
 	"net/http"
 	"testing"
 )
@@ -47,20 +46,4 @@ func TestPreloadTaskPool_ResetClearsAllFields(t *testing.T) {
 func TestPreloadTaskPool_PutNilSafe(t *testing.T) {
 	// Should not panic
 	PutPreloadTask(nil)
-}
-
-func TestPreloadTaskPool_Reuse(t *testing.T) {
-	// Test that same object can be reused after Put
-	task1 := GetPreloadTask()
-	task1Ptr := fmt.Sprintf("%p", task1)
-	PutPreloadTask(task1)
-
-	task2 := GetPreloadTask()
-	task2Ptr := fmt.Sprintf("%p", task2)
-
-	// Should be same object (or at least verify pool is working)
-	if task1Ptr != task2Ptr {
-		t.Log("Note: Different objects allocated (pool may be empty or GC'd)")
-	}
-	PutPreloadTask(task2)
 }

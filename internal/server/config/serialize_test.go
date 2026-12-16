@@ -17,21 +17,6 @@ import (
 	"github.com/lbe/sfpg-go/internal/getopt"
 )
 
-func TestConfig_ToMap_IncludesETagVersion(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.ETagVersion = "20260129-01"
-
-	m := cfg.ToMap()
-
-	val, exists := m["etag_version"]
-	if !exists {
-		t.Error("ToMap() does not include 'etag_version' key")
-	}
-	if val != "20260129-01" {
-		t.Errorf("ToMap()['etag_version'] = %q, want %q", val, "20260129-01")
-	}
-}
-
 func TestConfig_FromMap_LoadsETagVersion(t *testing.T) {
 	m := map[string]string{
 		"listener_address": "0.0.0.0",
@@ -110,15 +95,6 @@ func TestApplyYAMLValues_EnableCachePreload(t *testing.T) {
 	}
 }
 
-func TestConfig_ToMap_EnableCachePreload(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.EnableCachePreload = false
-	m := cfg.ToMap()
-	if v, ok := m["enable_cache_preload"]; !ok || v != "false" {
-		t.Errorf("ToMap() enable_cache_preload = %q (ok=%v), want \"false\"", v, ok)
-	}
-}
-
 func TestApplyYAMLValues_RestartAfterDiscovery(t *testing.T) {
 	raw := map[string]any{"restart-after-discovery": false}
 	cfg := DefaultConfig()
@@ -130,24 +106,6 @@ func TestApplyYAMLValues_RestartAfterDiscovery(t *testing.T) {
 	}
 	if cfg.RestartAfterDiscovery {
 		t.Fatal("YAML false must override the default true; RestartAfterDiscovery = true")
-	}
-}
-
-func TestConfig_ToMap_RestartAfterDiscovery(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.RestartAfterDiscovery = true
-	m := cfg.ToMap()
-	if v, ok := m["restart_after_discovery"]; !ok || v != "true" {
-		t.Errorf("ToMap() restart_after_discovery = %q (ok=%v), want \"true\"", v, ok)
-	}
-}
-
-func TestConfig_ToMap_MaxHTTPCacheEntryInsertPerTransaction(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.MaxHTTPCacheEntryInsertPerTransaction = 25
-	m := cfg.ToMap()
-	if v, ok := m["max_http_cache_entry_insert_per_transaction"]; !ok || v != "25" {
-		t.Errorf("ToMap() max_http_cache_entry_insert_per_transaction = %q (ok=%v), want \"25\"", v, ok)
 	}
 }
 

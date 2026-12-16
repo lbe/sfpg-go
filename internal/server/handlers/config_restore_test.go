@@ -379,36 +379,3 @@ func TestConfigHandlers_RestoreLastKnownGood_CommitLoadError(t *testing.T) {
 		t.Errorf("expected status 500, got %d", w.Code)
 	}
 }
-
-func TestFakeConfigSaver_SaveToDatabase(t *testing.T) {
-	t.Parallel()
-
-	// Proof-of-pattern: fakeConfigSaver captures all saved config values
-	// without requiring a real database connection.
-	saver := NewFakeConfigSaver()
-	ctx := context.Background()
-
-	cfg := config.DefaultConfig()
-	cfg.SiteName = "Test Gallery"
-
-	if err := cfg.SaveToDatabase(ctx, saver); err != nil {
-		t.Fatalf("SaveToDatabase failed: %v", err)
-	}
-
-	// Verify key config values were persisted
-	if got := saver.Saved["site_name"]; got != "Test Gallery" {
-		t.Errorf("site_name = %q, want %q", got, "Test Gallery")
-	}
-
-	// Verify LastKnownGoodConfig was saved (YAML export)
-	if yamlContent := saver.Saved["LastKnownGoodConfig"]; yamlContent == "" {
-		t.Error("LastKnownGoodConfig should be saved")
-	}
-
-	// fakeConfigSaver with SaveErr simulates database failures
-	failingSaver := NewFakeConfigSaver()
-	failingSaver.SaveErr = errors.New("disk full")
-	if err := cfg.SaveToDatabase(ctx, failingSaver); err == nil {
-		t.Error("expected error from failing saver, got nil")
-	}
-}

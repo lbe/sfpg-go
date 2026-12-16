@@ -1,7 +1,6 @@
 package cachelite_test
 
 import (
-	"database/sql"
 	"testing"
 
 	cachelite "github.com/lbe/sfpg-go/internal/cachelite"
@@ -132,65 +131,5 @@ func TestCanCacheResponse(t *testing.T) {
 					got, tt.want, tt.status, tt.cacheControl, tt.setCookie)
 			}
 		})
-	}
-}
-
-// TestHTTPCacheEntry_StructLayout validates the struct is correctly defined
-func TestHTTPCacheEntry_StructLayout(t *testing.T) {
-	entry := &cachelite.HTTPCacheEntry{
-		ID:          1,
-		Key:         "test-key",
-		Status:      200,
-		ContentType: sql.NullString{String: "text/html", Valid: true},
-		ExpiresAt:   sql.NullInt64{Int64: 1234571490, Valid: true},
-	}
-
-	if entry.ID != 1 {
-		t.Errorf("Expected ID=1, got %d", entry.ID)
-	}
-
-	if entry.Key != "test-key" {
-		t.Errorf("Expected Key='test-key', got %q", entry.Key)
-	}
-
-	if entry.Status != 200 {
-		t.Errorf("Expected Status=200, got %d", entry.Status)
-	}
-
-	if !entry.ContentType.Valid {
-		t.Error("Expected ContentType to be valid")
-	}
-
-	if entry.ContentType.String != "text/html" {
-		t.Errorf("Expected ContentType='text/html', got %q", entry.ContentType.String)
-	}
-
-	if !entry.ExpiresAt.Valid {
-		t.Error("Expected ExpiresAt to be valid")
-	}
-
-	if entry.ExpiresAt.Int64 != 1234571490 {
-		t.Errorf("Expected ExpiresAt=1234571490, got %d", entry.ExpiresAt.Int64)
-	}
-}
-
-// TestCacheConfig_DefaultValues tests cache configuration
-func TestCacheConfig_DefaultValues(t *testing.T) {
-	config := &cachelite.CacheConfig{
-		Enabled:      true,
-		MaxEntrySize: 10 * 1024 * 1024,  // 10MB
-		MaxTotalSize: 500 * 1024 * 1024, // 500MB
-	}
-
-	if !config.Enabled {
-		t.Error("Expected cache to be enabled")
-	}
-
-	if config.MaxEntrySize != 10*1024*1024 {
-		t.Errorf("Expected MaxEntrySize=10MB, got %d", config.MaxEntrySize)
-	}
-
-	if config.MaxTotalSize != 500*1024*1024 {
-		t.Errorf("Expected MaxTotalSize=500MB, got %d", config.MaxTotalSize)
 	}
 }

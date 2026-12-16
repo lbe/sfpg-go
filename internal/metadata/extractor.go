@@ -131,10 +131,11 @@ func (e *Extractor) Extract(ctx context.Context, path string) (Info, error) {
 
 // args returns ExifTool's arguments, less the path: JSON with group names and
 // numeric values, every tag, the raw XMP packet as XMP:XMP, and no embedded
-// images.
+// images. MPImage* drops the MPF images (such as a phone's HDR gain map) and
+// their descriptor tags, which nothing reads.
 func args() []string {
 	return []string{"-json", "-G1", "-n", "-struct", "-b", "-all", "-XMP:XMP",
-		"--ThumbnailImage", "--PreviewImage", "--PhotoshopThumbnail", "--JpgFromRaw", "--OtherImage"}
+		"--ThumbnailImage", "--PreviewImage", "--PhotoshopThumbnail", "--JpgFromRaw", "--OtherImage", "--MPImage*"}
 }
 
 // take returns an idle server or starts one. The caller holds a slot.

@@ -1,9 +1,12 @@
 package files
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"image"
+	"image/color/palette"
+	"image/gif"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -87,6 +90,34 @@ func TestProcessFileContents(t *testing.T) {
 		}
 		if !file.File.Phash.Valid {
 			t.Error("expected Phash populated")
+		}
+		if file.Thumbnail == nil || file.Thumbnail.Len() == 0 {
+			t.Error("expected Thumbnail populated")
+		}
+	})
+
+	t.Run("GIF without trailer", func(t *testing.T) {
+		// ExifTool reports "File format error" for a GIF that lacks its 0x3B
+		// trailer, but the image decodes.
+		var b bytes.Buffer
+		if err := gif.Encode(&b, image.NewPaletted(image.Rect(0, 0, 4, 4), palette.Plan9), nil); err != nil {
+			t.Fatalf("encode gif: %v", err)
+		}
+		data := bytes.TrimSuffix(b.Bytes(), []byte{0x3B})
+		td := t.TempDir()
+		if err := os.WriteFile(filepath.Join(td, "no-trailer.gif"), data, 0o644); err != nil {
+			t.Fatalf("write temp file: %v", err)
+		}
+		file := &File{
+			ImagesDir: td,
+			Path:      "no-trailer.gif",
+			File:      gallerydb.File{SizeBytes: sql.NullInt64{Int64: int64(len(data)), Valid: true}},
+		}
+		if err := processFileContents(ctx, file, extractor, generators); err != nil {
+			t.Fatalf("processFileContents: %v", err)
+		}
+		if file.File.Width.Int64 != 4 || file.File.Height.Int64 != 4 {
+			t.Errorf("size = %dx%d, want 4x4", file.File.Width.Int64, file.File.Height.Int64)
 		}
 		if file.Thumbnail == nil || file.Thumbnail.Len() == 0 {
 			t.Error("expected Thumbnail populated")

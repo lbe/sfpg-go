@@ -2,7 +2,7 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/lbe/sfpg-go.svg)](https://pkg.go.dev/github.com/lbe/sfpg-go)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Go Version](https://img.shields.io/badge/Go-1.27.0-blue.svg)](https://go.dev/dl/)
+[![Go Version](https://img.shields.io/badge/Go-1.27.5-blue.svg)](https://go.dev/dl/)
 [![Release](https://github.com/lbe/sfpg-go/actions/workflows/releases.yml/badge.svg)](https://github.com/lbe/sfpg-go/actions/workflows/releases.yml)
 [![CI](https://github.com/lbe/sfpg-go/actions/workflows/ci.yml/badge.svg)](https://github.com/lbe/sfpg-go/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/lbe/sfpg-go/branch/main/graph/badge.svg)](https://codecov.io/gh/lbe/sfpg-go)
@@ -495,7 +495,7 @@ HTTP responses for gallery pages are cached in SQLite. Bodies may be **compresse
 keyed by HTTP method, request path, and HTMX variant (full page vs. partial). This provides:
 
 - **Storage compression:** Large HTML pages are compressed in SQLite; wire compression is
-  handled by Caddy `encode` in production.
+  handled by the reverse proxy (Caddy `encode` or nginx `gzip`) in production.
 - **Simple Cache Key:** One cache entry per method/path/HTMX variant — no per-encoding rows.
 - **Efficient 304 Revalidation:** When clients send `If-None-Match` (ETag) or `If-Modified-Since`
   headers, the server returns a 304 Not Modified response with minimal overhead.
@@ -529,6 +529,7 @@ The cache is automatically cleaned of expired entries every 5 minutes. For immed
 For a secure production deployment behind a reverse proxy with correct session cookie settings, see `DEPLOYMENT.md`.
 
 - **Production Caddy template:** `deploy/Caddyfile` (ACME hostname; `encode zstd gzip`)
+- **Production nginx example (certbot):** [`DEPLOYMENT.md`](DEPLOYMENT.md#example-nginx)
 - **Local Caddy smoke:** `SFPG_BACKEND_PORT=8083 caddy run --config deploy/Caddyfile.local` then `./scripts/caddy-smoke.sh`
 
 ## Configuration

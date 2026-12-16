@@ -60,10 +60,15 @@ func TestPublicRoutes(t *testing.T) {
 				}
 			},
 		},
-		// #4: GET /static/favicon/favicon.svg → 200
+		// #4: GET /static/favicon/favicon.svg → 200, Content-Type: image/svg+xml
 		{
 			num: 4, name: "static-favicon", method: "GET", path: "/static/favicon/favicon.svg",
 			expected: http.StatusOK,
+			check: func(t *testing.T, resp *http.Response) {
+				if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "image/svg+xml") {
+					t.Errorf("expected Content-Type image/svg+xml, got %q", ct)
+				}
+			},
 		},
 		// #5: GET /gallery/{FOLDER} → 200
 		{
@@ -80,14 +85,13 @@ func TestPublicRoutes(t *testing.T) {
 			num: 7, name: "image-file", method: "GET",
 			expected: http.StatusOK,
 		},
-		// #8: GET /raw-image/{FILE} → 200, Content-Type contains "image/"
+		// #8: GET /raw-image/{FILE} → 200, Content-Type starts with "image/"
 		{
 			num: 8, name: "raw-image", method: "GET",
 			expected: http.StatusOK,
 			check: func(t *testing.T, resp *http.Response) {
-				ct := resp.Header.Get("Content-Type")
-				if ct == "" {
-					t.Error("expected Content-Type for raw image")
+				if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "image/") {
+					t.Errorf("expected image Content-Type for raw image, got %q", ct)
 				}
 			},
 		},

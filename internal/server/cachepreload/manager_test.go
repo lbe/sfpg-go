@@ -25,18 +25,12 @@ func requireScheduler(t *testing.T, pm *PreloadManager) *scheduler.Scheduler {
 }
 
 func TestPreloadManager_IsEnabled_InitialState(t *testing.T) {
-	pm := NewPreloadManager([]string{"/gallery/"}, true)
-	defer pm.Shutdown()
-	if !pm.IsEnabled() {
-		t.Error("expected IsEnabled true when created with initialEnabled true")
-	}
-}
-
-func TestPreloadManager_IsEnabled_InitiallyDisabled(t *testing.T) {
-	pm := NewPreloadManager([]string{"/gallery/"}, false)
-	defer pm.Shutdown()
-	if pm.IsEnabled() {
-		t.Error("expected IsEnabled false when created with initialEnabled false")
+	for _, initialEnabled := range []bool{true, false} {
+		pm := NewPreloadManager([]string{"/gallery/"}, initialEnabled)
+		if got := pm.IsEnabled(); got != initialEnabled {
+			t.Errorf("IsEnabled() = %v, want %v (initialEnabled)", got, initialEnabled)
+		}
+		pm.Shutdown()
 	}
 }
 

@@ -19,13 +19,6 @@ func TestSetCacheVersion(t *testing.T) {
 	}
 }
 
-func TestGetCacheVersion_Default(t *testing.T) {
-	// Should return some value (might be empty initially)
-	version := GetCacheVersion()
-	// Just verify it doesn't panic
-	t.Logf("Default cache version: %q", version)
-}
-
 func TestSetCacheVersion_Multiple(t *testing.T) {
 	versions := []string{"20260129-01", "20260129-02", "20260129-03"}
 

@@ -142,30 +142,6 @@ inspect the implementation and nearby tests for current behavior.
   Do not rewrite the plan, weaken assertions, commit, or advance without user
   direction. See
   [.cursor/rules/plan-executor-zero-deviation.mdc](.cursor/rules/plan-executor-zero-deviation.mdc).
-- When authoring or executing a plan for the Pi workflow, read
-  [the Pi runbook](plans/pi-runbook-sfpg-go.md) for its role boundaries, task format,
-  review gates, and test budget. Do not duplicate its full-suite checks before
-  every commit.
-
-## refactorv3 image-stack rebuild
-
-Applies to work on `refactorv3/image-stack`, which rebuilds the image stack from
-`dev` with `refactorv2/image-stack` as the behavior and performance spec.
-
-- Read `docs/v3-review-rules.md` before designing, writing, or reviewing code. Every
-  review finding cites one of its rules.
-- Use the `go-*` skills that apply when writing or reviewing Go code, and
-  `thermo-nuclear-code-quality-review` when reviewing.
-- A new package, a rename, an exported API change in a package that exists in
-  `dev`, and a `go.mod` change each need the user's approval first. After approval,
-  add the change to `docs/v3-approvals.txt` exactly as `scripts/v3-check.sh` prints
-  it. Never add a line the user has not approved.
-- A task is complete when `scripts/v3-check.sh` passes, `scripts/v3-parity.sh` has
-  been run on a corpus from `tools/gencorpus` if the task changes image-stack
-  behavior, every parity difference is one rule R4 allows or the user has accepted,
-  and the final review from `scripts/v3-review.sh` has no unresolved MUST findings.
-  The orchestrator verifies each finding against the code and takes disagreements to
-  the user.
 
 ## Commits
 

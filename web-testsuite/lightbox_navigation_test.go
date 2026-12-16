@@ -17,11 +17,9 @@ import (
 // =========================================================================
 // Section 9: Lightbox Navigation Tests
 //
-// These tests verify the lightbox rendering and navigation behavior:
-// - Lightbox loads for the current file
-// - Prev/Next links point to the correct neighbors (filename order)
-// - Loop-around works from first<->last
-// - Following a navigation link returns a new lightbox UI
+// The rendered prev/next links point to the correct neighbors in filename
+// order. Opening, clicking through and loop-around are covered by Playwright:
+// tests/lightbox.spec.ts.
 // =========================================================================
 
 // lightboxFile holds a file id and its filename for navigation assertions.
@@ -73,46 +71,6 @@ func lightboxFixture(t *testing.T, minImages int) ([]lightboxFile, lightboxFile)
 	}
 
 	return files, files[0]
-}
-
-// TestLightbox_RendersForCurrentFile verifies GET /lightbox/{id} (HX) returns
-// 200 and contains the expected lightbox structure.
-func TestLightbox_RendersForCurrentFile(t *testing.T) {
-	files, first := lightboxFixture(t, 1)
-	_ = files
-
-	client := newClient()
-	resp := doRequest(t, client, http.MethodGet, fmt.Sprintf("/lightbox/%d", first.ID), nil, true)
-	defer resp.Body.Close()
-
-	status := "PASS"
-	note := "OK"
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		status = "FAIL"
-		note = fmt.Sprintf("expected 200, got %d: %s", resp.StatusCode, string(body))
-		reportResult(t, 74, fmt.Sprintf("/lightbox/%d", first.ID), "GET", "No", http.StatusOK, resp.StatusCode, status, note)
-		t.Fatalf("#74 GET /lightbox: %s", note)
-	}
-
-	doc, err := html.Parse(resp.Body)
-	if err != nil {
-		t.Fatalf("failed to parse lightbox HTML: %v", err)
-	}
-
-	if FindElementByID(doc, "lightbox-ui") == nil {
-		status = "FAIL"
-		note = "missing #lightbox-ui"
-	}
-	if FindElementByID(doc, "lightbox-images") == nil {
-		status = "FAIL"
-		note = "missing #lightbox-images"
-	}
-
-	reportResult(t, 74, fmt.Sprintf("/lightbox/%d", first.ID), "GET", "No", http.StatusOK, resp.StatusCode, status, note)
-	if status == "FAIL" {
-		t.Fatalf("#74 GET /lightbox: %s", note)
-	}
 }
 
 // TestLightbox_NextAndPrevLinks verifies the rendered lightbox contains
@@ -183,178 +141,6 @@ func TestLightbox_NextAndPrevLinks(t *testing.T) {
 	}
 }
 
-// TestLightbox_FollowNextLink verifies that following the rendered next
-// hx-get link returns a new lightbox UI for the next image.
-func TestLightbox_FollowNextLink(t *testing.T) {
-	files, first := lightboxFixture(t, 2)
-	second := files[1]
-
-	client := newClient()
-
-	// Load first lightbox.
-	resp := doRequest(t, client, http.MethodGet, fmt.Sprintf("/lightbox/%d", first.ID), nil, true)
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("GET /lightbox/%d expected 200, got %d: %s", first.ID, resp.StatusCode, string(body))
-	}
-
-	doc, err := html.Parse(resp.Body)
-	if err != nil {
-		t.Fatalf("failed to parse lightbox HTML: %v", err)
-	}
-
-	nextBtn := FindElementByID(doc, "lightbox-next-btn")
-	if nextBtn == nil {
-		t.Fatal("missing lightbox-next-btn")
-	}
-	nextPath := GetAttr(nextBtn, "hx-get")
-	if nextPath == "" {
-		t.Fatal("lightbox-next-btn missing hx-get")
-	}
-
-	// Follow the next link (simulates HTMX navigation).
-	nextResp := doRequest(t, client, http.MethodGet, nextPath, nil, true)
-	defer nextResp.Body.Close()
-
-	status := "PASS"
-	note := "OK"
-	if nextResp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(nextResp.Body)
-		status = "FAIL"
-		note = fmt.Sprintf("expected 200, got %d: %s", nextResp.StatusCode, string(body))
-	}
-
-	reportResult(t, 76, nextPath, "GET", "No", http.StatusOK, nextResp.StatusCode, status, note)
-	if status == "FAIL" {
-		t.Fatalf("#76 GET %s: %s", nextPath, note)
-	}
-
-	// Verify the returned UI is for the second image.
-	nextDoc, err := html.Parse(nextResp.Body)
-	if err != nil {
-		t.Fatalf("failed to parse next lightbox HTML: %v", err)
-	}
-	currentPath, _, _ := extractLightboxInitArgs(t, nextDoc)
-	expectedCurrent := fmt.Sprintf("/raw-image/%d", second.ID)
-	if currentPath != expectedCurrent {
-		t.Fatalf("expected next lightbox current path %q, got %q", expectedCurrent, currentPath)
-	}
-}
-
-// TestLightbox_LoopAround_FirstToLast verifies that the prev link from the
-// first image wraps to the last image.
-func TestLightbox_LoopAround_FirstToLast(t *testing.T) {
-	files, first := lightboxFixture(t, 2)
-	last := files[len(files)-1]
-
-	client := newClient()
-	resp := doRequest(t, client, http.MethodGet, fmt.Sprintf("/lightbox/%d", first.ID), nil, true)
-	defer resp.Body.Close()
-
-	doc, err := html.Parse(resp.Body)
-	if err != nil {
-		t.Fatalf("failed to parse lightbox HTML: %v", err)
-	}
-
-	_, _, prevPath := extractLightboxInitArgs(t, doc)
-	expectedPrev := fmt.Sprintf("/raw-image/%d", last.ID)
-
-	status := "PASS"
-	note := "OK"
-	if prevPath != expectedPrev {
-		status = "FAIL"
-		note = fmt.Sprintf("expected prev path %q, got %q", expectedPrev, prevPath)
-	}
-
-	reportResult(t, 77, fmt.Sprintf("/lightbox/%d", first.ID), "GET", "No", http.StatusOK, http.StatusOK, status, note)
-	if status == "FAIL" {
-		t.Fatalf("#77 loop first->last: %s", note)
-	}
-}
-
-// TestLightbox_LoopAround_LastToFirst verifies that the next link from the
-// last image wraps to the first image.
-func TestLightbox_LoopAround_LastToFirst(t *testing.T) {
-	files, _ := lightboxFixture(t, 2)
-	last := files[len(files)-1]
-	first := files[0]
-
-	client := newClient()
-	resp := doRequest(t, client, http.MethodGet, fmt.Sprintf("/lightbox/%d", last.ID), nil, true)
-	defer resp.Body.Close()
-
-	doc, err := html.Parse(resp.Body)
-	if err != nil {
-		t.Fatalf("failed to parse lightbox HTML: %v", err)
-	}
-
-	_, nextPath, _ := extractLightboxInitArgs(t, doc)
-	expectedNext := fmt.Sprintf("/raw-image/%d", first.ID)
-
-	status := "PASS"
-	note := "OK"
-	if nextPath != expectedNext {
-		status = "FAIL"
-		note = fmt.Sprintf("expected next path %q, got %q", expectedNext, nextPath)
-	}
-
-	reportResult(t, 78, fmt.Sprintf("/lightbox/%d", last.ID), "GET", "No", http.StatusOK, http.StatusOK, status, note)
-	if status == "FAIL" {
-		t.Fatalf("#78 loop last->first: %s", note)
-	}
-}
-
-// TestLightbox_NavigationSequence verifies stepping forward through all
-// images wraps back to the starting image.
-func TestLightbox_NavigationSequence(t *testing.T) {
-	files, first := lightboxFixture(t, 3)
-
-	client := newClient()
-	currentID := first.ID
-	seen := make(map[int64]bool)
-
-	for i := 0; i < len(files); i++ {
-		seen[currentID] = true
-		resp := doRequest(t, client, http.MethodGet, fmt.Sprintf("/lightbox/%d", currentID), nil, true)
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			t.Fatalf("GET /lightbox/%d expected 200, got %d: %s", currentID, resp.StatusCode, string(body))
-		}
-
-		doc, err := html.Parse(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			t.Fatalf("failed to parse lightbox HTML: %v", err)
-		}
-
-		_, nextPath, _ := extractLightboxInitArgs(t, doc)
-		// nextPath is /raw-image/{id}; extract the id.
-		nextID, err := extractIDFromRawImagePath(nextPath)
-		if err != nil {
-			t.Fatalf("invalid next path %q: %v", nextPath, err)
-		}
-		currentID = nextID
-	}
-
-	status := "PASS"
-	note := "OK"
-	if currentID != first.ID {
-		status = "FAIL"
-		note = fmt.Sprintf("expected to wrap to %d, got %d", first.ID, currentID)
-	}
-	if len(seen) != len(files) {
-		status = "FAIL"
-		note = fmt.Sprintf("expected %d unique images, saw %d", len(files), len(seen))
-	}
-
-	reportResult(t, 79, "/lightbox/{id}", "GET", "No", http.StatusOK, http.StatusOK, status, note)
-	if status == "FAIL" {
-		t.Fatalf("#79 navigation sequence: %s", note)
-	}
-}
-
 // extractLightboxInitArgs parses the #lightbox-ui _="init ..." attribute and
 // returns the current, next, and prev raw-image paths in order.
 func extractLightboxInitArgs(t *testing.T, doc *html.Node) (current, next, prev string) {
@@ -422,11 +208,4 @@ func quotedStringsFromInitLightboxRouter(script string) ([]string, error) {
 		return nil, fmt.Errorf("expected 4 quoted args, got %d", len(out))
 	}
 	return out, nil
-}
-
-// extractIDFromRawImagePath parses "/raw-image/{id}" and returns the id.
-func extractIDFromRawImagePath(p string) (int64, error) {
-	p = strings.TrimPrefix(p, "/raw-image/")
-	p = strings.TrimSpace(p)
-	return strconv.ParseInt(p, 10, 64)
 }

@@ -13,7 +13,7 @@ func TestParse_NoDefaults_AllUnset(t *testing.T) {
 	resetEnv()
 	resetFlags()
 	// SessionSecret is required, so set it
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
 
 	opt := Parse()
 
@@ -79,9 +79,9 @@ func TestParse_NoDefaults_AllUnset(t *testing.T) {
 func TestParse_EnvVarSetsIsSet(t *testing.T) {
 	resetEnv()
 	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Setenv("SFG_PORT", "9090")
-	os.Setenv("SFG_DISCOVER", "true")
+	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+	t.Setenv("SFG_PORT", "9090")
+	t.Setenv("SFG_DISCOVER", "true")
 
 	opt := Parse()
 
@@ -105,7 +105,7 @@ func TestParse_EnvVarSetsIsSet(t *testing.T) {
 func TestParse_CLIFlagSetsIsSet(t *testing.T) {
 	resetEnv()
 	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
 	os.Args = []string{"cmd", "-port=7777", "-discover=false"}
 
 	opt := Parse()
@@ -129,9 +129,9 @@ func TestParse_CLIFlagSetsIsSet(t *testing.T) {
 func TestParse_CLIOverridesEnv(t *testing.T) {
 	resetEnv()
 	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Setenv("SFG_PORT", "9090")
-	os.Setenv("SFG_DISCOVER", "true")
+	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+	t.Setenv("SFG_PORT", "9090")
+	t.Setenv("SFG_DISCOVER", "true")
 	os.Args = []string{"cmd", "-port=7777", "-discover=false"}
 
 	opt := Parse()
@@ -156,7 +156,7 @@ func TestParse_CLIOverridesEnv(t *testing.T) {
 func TestParse_NoYAMLHandling(t *testing.T) {
 	resetEnv()
 	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
 
 	// Create a YAML config file
 	tmpDir := t.TempDir()

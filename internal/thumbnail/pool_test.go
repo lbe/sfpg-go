@@ -230,9 +230,9 @@ func TestRetainBudget(t *testing.T) {
 	p.retained.Add(-RetainedBytes)
 }
 
-// TestGenerateMatchesV2 pins the results for real files to the values
-// refactorv2/image-stack produced for the same files.
-func TestGenerateMatchesV2(t *testing.T) {
+// TestGenerateFixtureResults pins the size, MD5, pHash and thumbnail length
+// for real files, and checks that a JPEG with a truncated APP1 segment fails.
+func TestGenerateFixtureResults(t *testing.T) {
 	tests := []struct {
 		path     string
 		w, h     int

@@ -3,7 +3,6 @@ package handlers
 import (
 	"fmt"
 	"net/http"
-	"strconv"
 
 	"github.com/lbe/sfpg-go/internal/server/ui"
 )
@@ -11,10 +10,8 @@ import (
 // LightboxByID handles GET /lightbox/{id}, returning the lightbox view HTML with ETag caching.
 // ConditionalMiddleware generates 304 Not Modified on ETag match.
 func (h *GalleryHandlers) LightboxByID(w http.ResponseWriter, r *http.Request) {
-	idStr := r.PathValue("id")
-	fileID, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil {
-		h.ServerError(w, r, fmt.Errorf("invalid file id: %s", idStr))
+	fileID, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 

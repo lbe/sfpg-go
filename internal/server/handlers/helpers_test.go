@@ -45,36 +45,6 @@ func (p *testConnPool) DB() *sql.DB             { return nil }
 func (p *testConnPool) NumIdleConnections() int { return 0 }
 func (p *testConnPool) NumConnections() int64   { return 0 }
 
-// --- Fake ConfigSaver ---
-
-// fakeConfigSaver implements config.ConfigSaver for handler and config package tests.
-// It stores all saved key-value pairs in memory, enabling verification of what
-// was persisted without requiring a real database connection.
-type fakeConfigSaver struct {
-	Saved    map[string]string
-	SaveErr  error
-	SaveFunc func(ctx context.Context, key, value string) error
-}
-
-// NewFakeConfigSaver returns a ready-to-use fakeConfigSaver with an initialized map.
-func NewFakeConfigSaver() *fakeConfigSaver {
-	return &fakeConfigSaver{
-		Saved: make(map[string]string),
-	}
-}
-
-// UpsertConfigValueOnly implements config.ConfigSaver.
-func (f *fakeConfigSaver) UpsertConfigValueOnly(ctx context.Context, arg gallerydb.UpsertConfigValueOnlyParams) error {
-	if f.SaveErr != nil {
-		return f.SaveErr
-	}
-	if f.SaveFunc != nil {
-		return f.SaveFunc(ctx, arg.Key, arg.Value)
-	}
-	f.Saved[arg.Key] = arg.Value
-	return nil
-}
-
 // --- Fake CredentialStore ---
 
 // fakeCredentialStore is a narrow fake implementation of interfaces.CredentialStore

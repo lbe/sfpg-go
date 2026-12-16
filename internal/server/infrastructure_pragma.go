@@ -10,7 +10,10 @@ import (
 
 const (
 	defaultPragmaOptimizePollInterval = 30 * time.Second
-	defaultPragmaOptimizeMaxWait      = time.Hour
+	// defaultPragmaOptimizeMaxWait is shorter than the Writer's hourly
+	// optimize interval, so the two do not start together and lock each other
+	// out during a long startup discovery.
+	defaultPragmaOptimizeMaxWait = 50 * time.Minute
 )
 
 // SetPragmaOptimizeListening enables the startup PRAGMA optimize to proceed once

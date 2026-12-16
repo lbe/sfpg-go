@@ -3,13 +3,9 @@ package server
 import (
 	"context"
 	"fmt"
-	"image"
-	"image/jpeg"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -99,16 +95,6 @@ func TestSetRootDir_Multiple(t *testing.T) {
 	app.setRootDir(&testDir2)
 	if app.rootDir != testDir2 {
 		t.Errorf("Expected rootDir to be %q", testDir2)
-	}
-}
-
-func TestSetConfigDefaultsLegacy_Coverage(t *testing.T) {
-	app := New(getopt.Opt{
-		SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true},
-	}, "x.y.z")
-
-	if app == nil {
-		t.Fatal("Expected app to be created")
 	}
 }
 
@@ -527,13 +513,6 @@ func TestApp_AuthWrappers(t *testing.T) {
 	}
 }
 
-func TestApp_SetPreloadEnabled(t *testing.T) {
-	app := New(getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}, "x.y.z")
-	defer app.Shutdown()
-	app.SetPreloadEnabled(false)
-	app.SetPreloadEnabled(true)
-}
-
 func TestApp_RestartRequired(t *testing.T) {
 	app := New(getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}, "x.y.z")
 	defer app.Shutdown()
@@ -541,92 +520,6 @@ func TestApp_RestartRequired(t *testing.T) {
 	if !app.RestartRequired() {
 		t.Error("expected RestartRequired to be true")
 	}
-}
-
-// --- merged from bench_test.go ---
-func BenchmarkRemoveImagesDirPrefix(b *testing.B) {
-	normalizedImagesDir := "Images"
-	path := "Images/gallery/subfolder/photo.jpg"
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_, _ = removeImagesDirPrefix(normalizedImagesDir, path)
-	}
-}
-
-func BenchmarkRemoveImagesDirPrefix_WithFilepathJoin(b *testing.B) {
-	normalizedImagesDir := "Images"
-
-	b.Run("PreNormalized", func(b *testing.B) {
-		path := "Images/gallery/subfolder/photo.jpg"
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			_, _ = removeImagesDirPrefix(normalizedImagesDir, path)
-		}
-	})
-
-	b.Run("WithJoin", func(b *testing.B) {
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			path := filepath.Join("Images", "gallery", "subfolder", "photo.jpg")
-			_, _ = removeImagesDirPrefix(normalizedImagesDir, path)
-		}
-	})
-}
-
-func BenchmarkFileOpen(b *testing.B) {
-	// Create a temporary JPEG file for testing
-	tempDir := b.TempDir()
-	testFile := filepath.Join(tempDir, "test.jpg")
-
-	// Create a simple 1x1 JPEG
-	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
-	f, err := os.Create(testFile)
-	if err != nil {
-		b.Fatalf("Failed to create test file: %v", err)
-	}
-	if err := jpeg.Encode(f, img, nil); err != nil {
-		b.Fatalf("Failed to encode JPEG: %v", err)
-	}
-	f.Close()
-
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		ff, err := os.Open(testFile)
-		if err != nil {
-			b.Fatalf("Failed to open file: %v", err)
-		}
-		// Read first 512 bytes (simulating MIME detection)
-		buf := make([]byte, 512)
-		_, _ = ff.Read(buf)
-		ff.Close()
-	}
-}
-
-func BenchmarkPathOperations(b *testing.B) {
-	b.Run("filepath.Join", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			_ = filepath.Join("Images", "gallery", "photo.jpg")
-		}
-	})
-
-	b.Run("filepath.ToSlash", func(b *testing.B) {
-		path := filepath.Join("Images", "gallery", "photo.jpg")
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			_ = filepath.ToSlash(path)
-		}
-	})
-
-	b.Run("CachedNormalization", func(b *testing.B) {
-		// Simulates the optimization where we cache filepath.ToSlash(imagesDir)
-		normalizedBase := filepath.ToSlash("Images")
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			// Just string concatenation after pre-normalization
-			_ = normalizedBase + "/gallery/photo.jpg"
-		}
-	})
 }
 
 // --- merged from server_handlers_test.go ---

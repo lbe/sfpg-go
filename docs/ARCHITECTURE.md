@@ -697,7 +697,8 @@ stateDiagram-v2
 ```mermaid
 graph TB
     Request[Incoming Request] --> LogMW[Logging Middleware]
-    LogMW --> CacheMW[HTTP Cache Middleware]
+    LogMW --> SecMW[Security Headers]
+    SecMW --> CacheMW[HTTP Cache Middleware]
     CacheMW --> COPMW[CrossOriginProtection]
     COPMW --> Mux[Route Mux]
     Mux --> AuthMW[Route-Specific Auth]
@@ -705,18 +706,20 @@ graph TB
     Handler --> AuthMW
     AuthMW --> COPMW
     COPMW --> CacheMW
-    CacheMW --> LogMW
+    CacheMW --> SecMW
+    SecMW --> LogMW
     LogMW --> Response[Response]
 ```
 
 **Middleware Order (Critical):**
 
 1. **Logging** (outermost) - Log all requests first
-2. **HTTP Cache** - Check SQLite-backed response cache; return 304/hit if present
-3. **CrossOriginProtection** - Same-origin check for unsafe methods via `Sec-Fetch-Site`/`Origin`/`Host`; no session tokens
-4. **Mux** - Route matching
-5. **Authentication** - Applied selectively to protected routes (not global)
-6. **Handler** - Process request
+2. **Security Headers** - Set `nosniff` and `frame-ancestors` on every response, including cache hits and cross-origin rejections
+3. **HTTP Cache** - Check SQLite-backed response cache; return 304/hit if present
+4. **CrossOriginProtection** - Same-origin check for unsafe methods via `Sec-Fetch-Site`/`Origin`/`Host`; no session tokens
+5. **Mux** - Route matching
+6. **Authentication** - Applied selectively to protected routes (not global)
+7. **Handler** - Process request
 
 There is no separate global Cross-Origin Resource Sharing (CORS) middleware.
 
@@ -1168,7 +1171,7 @@ The key includes:
 - Query string — for `/gallery/`, `/lightbox/`, and `/info/` paths, **only the `v` param** (ETag cache-bust) is included; unrelated params are stripped from the key and from the stored `query_string` column. Other cacheable paths keep the full raw query.
 - Normalized variant name (`full`, `gallery-content`, `box_info`, `lightbox-ui`)
 - **No theme** — theme is a client-only cookie; SSR always uses the site default (`CurrentTheme`)
-- **Body compression** — bodies may be **compressed at rest** in SQLite (zstd-1 by default); clients still receive plaintext; wire compression remains at Caddy
+- **Body compression** — bodies may be **compressed at rest** in SQLite (zstd-1 by default); clients still receive plaintext; wire compression remains at the reverse proxy
 - **No HTMX headers** — info/lightbox paths collapse to one variant regardless of HTMX; gallery distinguishes full vs `gallery-content`
 
 Examples:
@@ -1327,7 +1330,7 @@ stateDiagram-v2
 
 ### 9.1 Defense in Depth
 
-**Response headers (app middleware):** Every response includes `X-Content-Type-Options: nosniff` and `Content-Security-Policy: frame-ancestors 'none'` (`middleware.SecurityHeaders` on the main handler chain). Stock Caddy examples add HTTP Strict Transport Security (HSTS) at the edge; nosniff and frame-ancestors are set by the Go app so direct `:8081` / `air` dev behave the same.
+**Response headers (app middleware):** Every response includes `X-Content-Type-Options: nosniff` and `Content-Security-Policy: frame-ancestors 'none'` (`middleware.SecurityHeaders`, outside the HTTP cache and cross-origin protection). The Caddy and nginx examples add HTTP Strict Transport Security (HSTS) at the edge; nosniff and frame-ancestors are set by the Go app so direct `:8081` / `air` dev behave the same.
 
 ```mermaid
 graph TB
@@ -1406,7 +1409,7 @@ Cross-site request forgery protection is handled entirely by the
   [`deploy/Caddyfile`](../deploy/Caddyfile); local smoke:
   [`deploy/Caddyfile.local`](../deploy/Caddyfile.local) +
   [`scripts/caddy-smoke.sh`](../scripts/caddy-smoke.sh))
-- Wire compression is Caddy `encode zstd gzip` (not in-app); brotli needs a custom Caddy build
+- Wire compression is done by the reverse proxy (not in-app): Caddy `encode zstd gzip` or nginx `gzip`; brotli needs a custom Caddy build
 - Safe methods (GET/HEAD/OPTIONS) are allowed unconditionally
 - No session token generation, no hidden form fields, no per-session state
 
@@ -1791,7 +1794,7 @@ pool.Put(cpc)
 - **Build tag:** with `-tags onlyExternalExifTool` (`make build-os-exiftool-only`, the `-os-exiftool` release binaries) the WASM backend is not compiled: `backend_embedded.go` and the `operand*.go` files are left out, and `backend_external.go` takes their place. `go-exiftool-wasm` and its `zeroperl` package, whose compile peaks near 8 GB, are then not built. `New` returns an error when no `exiftool` of 13.00 or later is on `PATH`, and `SubsystemManager.Start` returns it, so the server does not start. In the default build `New` does not fail.
 - **Backends:** `newServer` returns a `server`, `nativeServer` or (default build) `wasmServer`. Each gives the operand that names a file (`operand`) and says whether its memory keeps its peak (`holdsPeak`), so `Extract` does not depend on the backend.
 - **Pool:** `New` returns an `Extractor` that runs up to one ExifTool server per three CPUs at once, from 2 to 8, native or WASM. Each native server is its own `exiftool` process. `e.WASMServers()` returns that count for WASM and 0 for the native ExifTool. Servers start on first use. A background goroutine shuts down servers idle for 30 s or more, checked every 30 s; `Close` stops it and waits. The caller that calls `New` owns the `Extractor` and closes it. `files.NewFileProcessor` takes one and does not close it.
-- **Command:** `Extract(ctx, path)` runs one ExifTool command on the file path with JSON output, group names, numeric values, every tag, and the raw XMP packet. It excludes five embedded-image tags (`ThumbnailImage`, `PreviewImage`, `PhotoshopThumbnail`, `JpgFromRaw`, `OtherImage`).
+- **Command:** `Extract(ctx, path)` runs one ExifTool command on the file path with JSON output, group names, numeric values, every tag, and the raw XMP packet. It excludes five embedded-image tags (`ThumbnailImage`, `PreviewImage`, `PhotoshopThumbnail`, `JpgFromRaw`, `OtherImage`) and the `MPImage*` tags, which carry the images of a multi-picture JPEG such as a phone's HDR gain map.
 - **Windows paths:** on Windows, go-exiftool-wasm v0.9.0 accepts the same paths as native ExifTool, on any drive or UNC share, so `Extract` passes the absolute path unchanged to both backends (`wasmOperand` in `operand_windows.go`).
 - **Guest mounts:** on Linux, macOS and FreeBSD the WASM guest serves `/bin`, `/dev`, `/lib` and `/zeroperl/lib/5.16.3` from its own file systems, matched by exact, case-sensitive prefix. A file under one, such as `/dev/photos/a.jpg`, fails with an error that suggests installing the native `exiftool` (`guestMountOf` in `operand_other.go`). On Windows the guest hides only `\dev\null` and `\zeroperl\lib\5.16.3` on the working directory's drive, which `Extract` does not check.
 - **Time zone:** the WASM guest takes the host time zone as native ExifTool does (`TZ`; otherwise `/etc/localtime`, or the Windows system zone), so both backends report file-system dates such as `System:FileModifyDate` in host local time. A WASM server reads the zone when it starts.
@@ -2006,9 +2009,9 @@ internal/
 │   ├── server_integration_test.go             # Router/middleware integration
 │   ├── config_lifecycle_integration_test.go   # Config DB lifecycle integration
 │   ├── config_precedence_integration_test.go  # Precedence integration/e2e
-│   ├── logging_integration_test.go            # Logging integration/e2e
+│   ├── logging_integration_test.go            # Logging config persistence integration
+│   ├── logging_reload_test.go                 # Bootstrap logging and reload unit tests
 │   ├── cache_batch_load_integration_test.go   # Cache batch load integration
-│   ├── folder_index_sql_guard_test.go         # Folder index SQL guard tests
 │   ├── trigger_discovery_integration_test.go  # TriggerDiscovery integration (real discovery run)
 │   ├── infrastructure_service_test.go         # InfrastructureService unit
 │   ├── infrastructure_service_db_test.go      # DB-component tests (default)

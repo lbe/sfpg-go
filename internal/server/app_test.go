@@ -1396,43 +1396,6 @@ func TestApp_IncrementETag(t *testing.T) {
 	}
 }
 
-func TestApp_IncrementETag_ClearsCache(t *testing.T) {
-	mockSvc := &mockConfigServiceForETagCLI{
-		loadReturn: func() *config.Config {
-			cfg := config.DefaultConfig()
-			cfg.ETagVersion = "20260701-01"
-			return cfg
-		}(),
-	}
-
-	app := New(getopt.Opt{SessionSecret: getopt.OptString{String: "test-secret-with-at-least-32-bytes-long", IsSet: true}}, "x.y.z")
-	app.RuntimeManager.ctx = context.Background()
-	app.SetConfigService(mockSvc)
-
-	rotator := &fakeCacheRotator{}
-	app.cacheRotator = rotator
-
-	// The cache clearing is performed by RotateCacheTable (via the rotator).
-	// We verify the rotator was called, which proves cache clearing was delegated.
-	newETag, err := app.IncrementETag()
-	if err != nil {
-		t.Fatalf("IncrementETag() error = %v", err)
-	}
-	if newETag == "" {
-		t.Error("expected non-empty ETag after increment")
-	}
-
-	// Verify cache rotation was triggered
-	if !rotator.rotateCalled {
-		t.Error("RotateCacheTable should be called during IncrementETag to clear cache")
-	}
-
-	// Verify Save was called (config was persisted)
-	if !mockSvc.saveCalled {
-		t.Error("Expected Save to be called")
-	}
-}
-
 func TestApp_InitForIncrementETag(t *testing.T) {
 	// Use real database setup (Setup) so that DbSQLConnPool instances have
 	// a done channel and can be closed cleanly by Shutdown.

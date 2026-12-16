@@ -72,8 +72,12 @@ func parse(out []byte, path string) (Info, error) {
 		return Info{}, fmt.Errorf("metadata: exiftool returned %d results, want 1", len(objects))
 	}
 	tags := objects[0]
+	// A file ExifTool cannot read, such as a GIF without its trailer, may still
+	// decode. It is kept without metadata; the image decoder decides whether
+	// it is valid.
 	if msg, ok := tags["ExifTool:Error"]; ok && msg != nil && msg != "" {
-		return Info{}, fmt.Errorf("metadata: exiftool: %v", msg)
+		slog.Warn("metadata: exiftool could not read file; keeping it without metadata", "err", msg, "path", path)
+		return Info{}, nil
 	}
 	packet, err := rawXMP(tags["XMP:XMP"])
 	if err != nil {

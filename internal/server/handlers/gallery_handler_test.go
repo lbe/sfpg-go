@@ -36,20 +36,6 @@ func (b *breadcrumbErrorQueries) GetFolderViewByID(ctx context.Context, id int64
 
 // --- GalleryByID Tests ---
 
-func TestGalleryByID_InvalidID(t *testing.T) {
-	gh := setupTestGalleryHandlers(t, &fakeHandlerQueries{})
-
-	req := httptest.NewRequest(http.MethodGet, "/gallery/abc", nil)
-	req.SetPathValue("id", "abc")
-	w := httptest.NewRecorder()
-
-	gh.GalleryByID(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
 func TestGalleryByID_FolderNotFound(t *testing.T) {
 	qh := &fakeHandlerQueries{GetFolderViewByIDErr: sql.ErrNoRows}
 	gh := setupTestGalleryHandlers(t, qh)
@@ -331,21 +317,6 @@ func TestGalleryByID_SchedulesPreload(t *testing.T) {
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("expected preload to be scheduled")
-	}
-}
-
-func TestGalleryByID_DBConnectionError(t *testing.T) {
-	gh := setupTestGalleryHandlers(t, &fakeHandlerQueries{})
-	gh.DBRoPool = errConnPool{getErr: errors.New("no db")}
-
-	req := httptest.NewRequest(http.MethodGet, "/gallery/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.GalleryByID(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
 	}
 }
 

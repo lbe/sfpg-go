@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/lbe/sfpg-go/internal/server/pathutil"
@@ -14,10 +13,8 @@ import (
 
 // ImageByID returns image view HTML with ETag caching. ConditionalMiddleware generates 304 Not Modified on ETag match.
 func (h *GalleryHandlers) ImageByID(w http.ResponseWriter, r *http.Request) {
-	idStr := r.PathValue("id")
-	fileID, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil {
-		h.ServerError(w, r, fmt.Errorf("invalid file id: %s", idStr))
+	fileID, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 
@@ -60,10 +57,8 @@ func (h *GalleryHandlers) ImageByID(w http.ResponseWriter, r *http.Request) {
 
 // RawImageByID streams large image files. Uses http.ServeFile which natively supports If-Modified-Since. ConditionalMiddleware not applied to avoid memory overhead.
 func (h *GalleryHandlers) RawImageByID(w http.ResponseWriter, r *http.Request) {
-	idStr := r.PathValue("id")
-	fileID, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil {
-		h.ServerError(w, r, fmt.Errorf("invalid file id: %s", idStr))
+	fileID, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 

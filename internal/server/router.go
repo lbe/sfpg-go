@@ -122,7 +122,6 @@ func (app *App) getRouter() http.Handler {
 
 	// Build middleware chain from innermost to outermost
 	var handler http.Handler = mux
-	handler = middleware.SecurityHeaders(handler)
 
 	// Cross-Origin protection - security layer applied first
 	handler = http.NewCrossOriginProtection().Handler(handler)
@@ -143,6 +142,10 @@ func (app *App) getRouter() http.Handler {
 			handler = app.cacheMW.Middleware(handler)
 		}
 	}
+
+	// Outside the cache and cross-origin protection so that responses they answer
+	// themselves (cache hits, 304s, rejections) also carry the security headers.
+	handler = middleware.SecurityHeaders(handler)
 
 	// Global logging middleware (outermost)
 	handler = middleware.NewLoggingMiddleware(nil)(handler)

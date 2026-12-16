@@ -13,24 +13,51 @@ import (
 
 func TestViewAndCustomQueries(t *testing.T) {
 	db, q, ctx := setupTestDB(t)
-	_ = db // q already contains custom queries
 	// 1. Setup data
 	// /gaps
-	gapsPathID, _ := q.UpsertFolderPathReturningID(ctx, "/gaps")
-	gapsFolder, _ := q.UpsertFolderReturningFolder(ctx, UpsertFolderReturningFolderParams{PathID: gapsPathID, Name: "gaps", CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix()})
+	gapsPathID, err := q.UpsertFolderPathReturningID(ctx, "/gaps")
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	gapsFolder, err := q.UpsertFolderReturningFolder(ctx, UpsertFolderReturningFolderParams{PathID: gapsPathID, Name: "gaps", CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix()})
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
 	// /gaps/sub
-	subPathID, _ := q.UpsertFolderPathReturningID(ctx, "/gaps/sub")
-	subFolder, _ := q.UpsertFolderReturningFolder(ctx, UpsertFolderReturningFolderParams{PathID: subPathID, Name: "sub", ParentID: sql.NullInt64{Int64: gapsFolder.ID, Valid: true}, CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix()})
+	subPathID, err := q.UpsertFolderPathReturningID(ctx, "/gaps/sub")
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	subFolder, err := q.UpsertFolderReturningFolder(ctx, UpsertFolderReturningFolderParams{PathID: subPathID, Name: "sub", ParentID: sql.NullInt64{Int64: gapsFolder.ID, Valid: true}, CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix()})
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
 	// /gaps/sub/imageB.jpg
-	imgBPathID, _ := q.UpsertFilePathReturningID(ctx, "/gaps/sub/imageB.jpg")
-	imgBFile, _ := q.UpsertFileReturningFile(ctx, UpsertFileReturningFileParams{FolderID: sql.NullInt64{Int64: subFolder.ID, Valid: true}, PathID: imgBPathID, Filename: "imageB.jpg", CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix()})
+	imgBPathID, err := q.UpsertFilePathReturningID(ctx, "/gaps/sub/imageB.jpg")
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	imgBFile, err := q.UpsertFileReturningFile(ctx, UpsertFileReturningFileParams{FolderID: sql.NullInt64{Int64: subFolder.ID, Valid: true}, PathID: imgBPathID, Filename: "imageB.jpg", CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix()})
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
 	// /gaps/sub/imageA.png
-	imgAPathID, _ := q.UpsertFilePathReturningID(ctx, "/gaps/sub/imageA.png")
-	_, _ = q.UpsertFileReturningFile(ctx, UpsertFileReturningFileParams{FolderID: sql.NullInt64{Int64: subFolder.ID, Valid: true}, PathID: imgAPathID, Filename: "imageA.png", CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix()})
+	imgAPathID, err := q.UpsertFilePathReturningID(ctx, "/gaps/sub/imageA.png")
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if _, err = q.UpsertFileReturningFile(ctx, UpsertFileReturningFileParams{FolderID: sql.NullInt64{Int64: subFolder.ID, Valid: true}, PathID: imgAPathID, Filename: "imageA.png", CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix()}); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
 	// Thumbnail for imageB
-	thumbID, _ := q.UpsertThumbnailReturningID(ctx, UpsertThumbnailReturningIDParams{FileID: imgBFile.ID, SizeLabel: "test", Width: 1, Height: 1, Format: "jpeg", CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix()})
+	thumbID, err := q.UpsertThumbnailReturningID(ctx, UpsertThumbnailReturningIDParams{FileID: imgBFile.ID, SizeLabel: "test", Width: 1, Height: 1, Format: "jpeg", CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix()})
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
 	thumbData := []byte("test_thumb_data")
-	_ = q.UpsertThumbnailBlob(ctx, UpsertThumbnailBlobParams{ThumbnailID: thumbID, Data: thumbData})
+	if err = q.UpsertThumbnailBlob(ctx, UpsertThumbnailBlobParams{ThumbnailID: thumbID, Data: thumbData}); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
 	// 2. Test GetFolderViewByID
 	t.Run("GetFolderViewByID", func(t *testing.T) {
 		view, err := q.GetFolderViewByID(ctx, subFolder.ID)
@@ -64,7 +91,9 @@ func TestViewAndCustomQueries(t *testing.T) {
 	// 5. Test GetFolderTileExistsViewByPath
 	t.Run("GetFolderTileExistsViewByPath", func(t *testing.T) {
 		// First, update the tile ID for the folder
-		_ = q.UpdateFolderTileId(ctx, UpdateFolderTileIdParams{ID: subFolder.ID, TileID: sql.NullInt64{Int64: thumbID, Valid: true}})
+		if err := q.UpdateFolderTileId(ctx, UpdateFolderTileIdParams{ID: subFolder.ID, TileID: sql.NullInt64{Int64: thumbID, Valid: true}}); err != nil {
+			t.Fatalf("UpdateFolderTileId: %v", err)
+		}
 		exists, err := q.GetFolderTileExistsViewByPath(ctx, "/gaps/sub")
 		if err != nil {
 			t.Fatalf("GetFolderTileExistsViewByPath for /gaps/sub failed: %v", err)
@@ -80,7 +109,9 @@ func TestViewAndCustomQueries(t *testing.T) {
 	// 6. Test custom.go GetFolderViewThumbnailBlobDataByPath
 	t.Run("CustomGetFolderViewThumbnailBlobDataByPath", func(t *testing.T) {
 		// Ensure tile is set
-		_ = q.UpdateFolderTileId(ctx, UpdateFolderTileIdParams{ID: subFolder.ID, TileID: sql.NullInt64{Int64: thumbID, Valid: true}})
+		if err := q.UpdateFolderTileId(ctx, UpdateFolderTileIdParams{ID: subFolder.ID, TileID: sql.NullInt64{Int64: thumbID, Valid: true}}); err != nil {
+			t.Fatalf("UpdateFolderTileId: %v", err)
+		}
 		retrievedData, err := q.GetFolderViewThumbnailBlobDataByPath(ctx, "/gaps/sub")
 		if err != nil {
 			t.Fatalf("GetFolderViewThumbnailBlobDataByPath failed: %v", err)
@@ -165,9 +196,7 @@ func TestViewAndCustomQueries(t *testing.T) {
 	})
 }
 func TestGetPreloadRoutesByFolderID(t *testing.T) {
-	db, q, ctx := setupTestDB(t)
-	// q is already *CustomQueries from setupTestDB
-	_ = db
+	_, q, ctx := setupTestDB(t)
 	// 1. Create folder hierarchy
 	rootPathID, err := q.UpsertFolderPathReturningID(ctx, "/root")
 	if err != nil {
@@ -260,10 +289,6 @@ func TestGetPreloadRoutesByFolderID(t *testing.T) {
 	// Child folder routes should include the file
 	if len(childRoutes) == 0 {
 		t.Error("expected at least one route for child folder files, got none")
-	}
-	// Verify the custom database connection works correctly
-	if db == nil {
-		t.Error("database connection should not be nil")
 	}
 }
 func ensureRootFolderIDForInvalidTests(t *testing.T, q *CustomQueries, ctx context.Context) int64 {

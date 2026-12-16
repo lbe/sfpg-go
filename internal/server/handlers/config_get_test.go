@@ -843,40 +843,6 @@ func TestConfigHandlers_ConfigGet_AdminTabButtonText(t *testing.T) {
 	}
 }
 
-// TestConfigHandlers_ConfigGet_AdminTabPanelExists verifies the admin tab panel
-// is present and marked as a tabpanel. Ported from WP-20's
-// TestConfigModal_AdminTab_PanelExists (deleted config_modal_admin_tab_test.go).
-func TestConfigHandlers_ConfigGet_AdminTabPanelExists(t *testing.T) {
-	if err := ui.ParseTemplates(web.FS); err != nil {
-		t.Fatalf("ParseTemplates failed: %v", err)
-	}
-
-	ch := setupTestConfigHandlers(t, &mockConfigServiceForConfig{}, &mockAuthServiceForConfig{})
-	ch.SessionManager.(*mockSessionManagerAuth).authenticated = true
-
-	req := httptest.NewRequest(http.MethodGet, "/config", nil)
-	w := httptest.NewRecorder()
-
-	ch.ConfigGet(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d", w.Code)
-	}
-
-	doc, err := testutil.ParseHTML(w.Body)
-	if err != nil {
-		t.Fatalf("parse HTML: %v", err)
-	}
-
-	panel := testutil.FindElementByID(doc, "tab-admin")
-	if panel == nil {
-		t.Fatal("#tab-admin panel not found")
-	}
-	if testutil.GetAttr(panel, "role") != "tabpanel" {
-		t.Errorf("expected #tab-admin role='tabpanel', got %q", testutil.GetAttr(panel, "role"))
-	}
-}
-
 // TestConfigHandlers_ConfigGet_AdminTabFormFieldsExist verifies the admin tab
 // panel contains the expected password-change inputs. Ported from WP-20's
 // TestConfigModal_AdminTab_FormFieldsExist (deleted config_modal_admin_tab_test.go).

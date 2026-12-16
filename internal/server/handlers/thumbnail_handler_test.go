@@ -29,35 +29,6 @@ func TestThumbnailByID_NotFound(t *testing.T) {
 	}
 }
 
-func TestThumbnailByID_DBError(t *testing.T) {
-	qh := &fakeHandlerQueries{ThumbByFileErr: errors.New("db error")}
-	gh := setupTestGalleryHandlers(t, qh)
-
-	req := httptest.NewRequest(http.MethodGet, "/thumbnail/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.ThumbnailByID(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
-func TestThumbnailByID_InvalidID(t *testing.T) {
-	gh := setupTestGalleryHandlers(t, &fakeHandlerQueries{})
-
-	req := httptest.NewRequest(http.MethodGet, "/thumbnail/abc", nil)
-	req.SetPathValue("id", "abc")
-	w := httptest.NewRecorder()
-
-	gh.ThumbnailByID(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
 func TestThumbnailByID_BlobNotFound(t *testing.T) {
 	qh := &fakeHandlerQueries{ThumbBlobErr: sql.ErrNoRows}
 	gh := setupTestGalleryHandlers(t, qh)
@@ -79,21 +50,6 @@ func TestThumbnailByID_BlobNotFound(t *testing.T) {
 func TestThumbnailByID_BlobReadError(t *testing.T) {
 	qh := &fakeHandlerQueries{ThumbBlobErr: errors.New("blob error")}
 	gh := setupTestGalleryHandlers(t, qh)
-
-	req := httptest.NewRequest(http.MethodGet, "/thumbnail/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.ThumbnailByID(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
-func TestThumbnailByID_DBConnectionError(t *testing.T) {
-	gh := setupTestGalleryHandlers(t, &fakeHandlerQueries{})
-	gh.DBRoPool = errConnPool{getErr: errors.New("no db")}
 
 	req := httptest.NewRequest(http.MethodGet, "/thumbnail/1", nil)
 	req.SetPathValue("id", "1")

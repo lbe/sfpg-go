@@ -181,6 +181,9 @@ func TestReconfigure_CloseOldFirst_LargeDQue(t *testing.T) {
 	if got := wb2.dq.Size(); got == 0 {
 		t.Fatal("dque empty after reconfigure handoff")
 	}
+	if err := wb2.Submit(42); err != nil {
+		t.Errorf("Submit on new batcher: %v", err)
+	}
 }
 
 // TestWorker_ChannelClose_DoesNotDrainDQue verifies Close leaves deferred dque

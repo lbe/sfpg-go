@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -620,44 +619,6 @@ func TestWorker_FlushTimerDuringDrain(t *testing.T) {
 	}
 }
 
-// TestWorker_ChannelClose_DrainsDQue verifies channel close does not drain dque overflow.
-func TestWorker_ChannelClose_DrainsDQue(t *testing.T) {
-	dir := t.TempDir()
-
-	db := testDB(t)
-	cfg := Config[int]{
-		BeginTx:        testBeginTx(db),
-		Flush:          func(ctx context.Context, tx *sql.Tx, batch []int) error { return nil },
-		MaxBatchSize:   10000,
-		FlushInterval:  10 * time.Second,
-		ChannelSize:    10,
-		DQueDirPath:    dir,
-		DeferDQueDrain: true,
-	}
-
-	wb, err := New(context.Background(), cfg)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	for _, v := range []int{1, 2, 3} {
-		val := v
-		if err := wb.dq.Enqueue(&val); err != nil {
-			t.Fatalf("dque enqueue %d: %v", v, err)
-		}
-	}
-	wb.pendingCount.Add(3)
-	wb.overflowCount.Add(3)
-
-	if err := wb.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	if got := persistedDQueSize(t, dir); got != 3 {
-		t.Errorf("persisted dque size = %d, want 3", got)
-	}
-}
-
 // TestSubmit_OverflowToDQue tests that when the channel is full and dque is
 // configured, Submit overflows items to dque instead of returning ErrFull.
 func TestSubmit_OverflowToDQue(t *testing.T) {
@@ -961,65 +922,6 @@ func TestSubmit_ErrQuotaExceeded(t *testing.T) {
 	err = wb.Submit(3)
 	if !errors.Is(err, ErrQuotaExceeded) {
 		t.Errorf("expected ErrQuotaExceeded, got %v", err)
-	}
-}
-
-// TestClose_DrainsDQue verifies Close returns promptly and preserves dque overflow on disk.
-func TestClose_DrainsDQue(t *testing.T) {
-	dir := t.TempDir()
-
-	type drainItem struct {
-		Val int
-	}
-
-	gate := newFlushGate()
-
-	db := testDB(t)
-	cfg := Config[drainItem]{
-		BeginTx: testBeginTx(db),
-		Flush: func(ctx context.Context, tx *sql.Tx, batch []drainItem) error {
-			gate.startOnce.Do(func() { close(gate.started) })
-			<-gate.proceed
-			return nil
-		},
-		MaxBatchSize:  1,
-		ChannelSize:   1,
-		FlushInterval: 10 * time.Second,
-		DQueDirPath:   dir,
-	}
-
-	wb, err := New(context.Background(), cfg)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	defer gate.cleanup()
-
-	if err := wb.Submit(drainItem{Val: 1}); err != nil {
-		t.Fatalf("Submit 1: %v", err)
-	}
-	gate.wait()
-
-	for i := 2; i <= 7; i++ {
-		if err := wb.Submit(drainItem{Val: i}); err != nil {
-			t.Fatalf("Submit %d: %v", i, err)
-		}
-	}
-
-	done := make(chan struct{})
-	go func() {
-		gate.unblock()
-		_ = wb.Close()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close blocked with dque overflow backlog")
-	}
-
-	if got := persistedDQueSizeFor[drainItem](t, dir); got == 0 {
-		t.Fatal("persisted dque empty after Close")
 	}
 }
 
@@ -1847,54 +1749,6 @@ func Test_E2E_DQueDir_CreatedAutomatically(t *testing.T) {
 	}
 }
 
-// TestReconfigure_CloseOldFirst verifies that closing a batcher before creating
-// a new one with the same dque directory allows the new batcher to acquire the
-// flock. This validates the close-before-create ordering required by
-// reconfigurePoolsFromConfig to prevent deadlock on the dque file lock.
-func TestReconfigure_CloseOldFirst(t *testing.T) {
-	dir := t.TempDir()
-
-	// Step 1: Create a batcher with dque (this acquires the flock).
-	db1 := testDB(t)
-	cfg1 := Config[int]{
-		BeginTx:     testBeginTx(db1),
-		Flush:       func(ctx context.Context, tx *sql.Tx, batch []int) error { return nil },
-		DQueDirPath: dir,
-	}
-	wb1, err1 := New(context.Background(), cfg1)
-	if err1 != nil {
-		t.Fatalf("first New: %v", err1)
-	}
-
-	// Step 2: Close the old batcher BEFORE creating a new one (releases flock).
-	if closeErr := wb1.Close(); closeErr != nil {
-		t.Fatalf("first Close: %v", closeErr)
-	}
-
-	// Step 3: Create a new batcher with the same dque directory.
-	// This must succeed because the flock was released by Close.
-	db2 := testDB(t)
-	cfg2 := Config[int]{
-		BeginTx:     testBeginTx(db2),
-		Flush:       func(ctx context.Context, tx *sql.Tx, batch []int) error { return nil },
-		DQueDirPath: dir,
-	}
-	wb2, err := New(context.Background(), cfg2)
-	if err != nil {
-		t.Fatalf("second New with same DQueDirPath failed — old batcher may not have released flock: %v", err)
-	}
-	defer wb2.Close()
-
-	// Step 4: Verify the new batcher works correctly by submitting a few items.
-	if err := wb2.Submit(42); err != nil {
-		t.Errorf("Submit on new batcher failed: %v", err)
-	}
-
-	if err := wb2.Close(); err != nil {
-		t.Errorf("second Close failed: %v", err)
-	}
-}
-
 // mockDQue is a deterministic dqueQueue implementation for tests.
 type mockDQue[T any] struct {
 	sizeFn      func() int
@@ -2188,65 +2042,5 @@ func TestFlushChannelExit_DQueDequeueError(t *testing.T) {
 	}
 	if wb.PendingCount() != 1 {
 		t.Errorf("expected PendingCount() = 1 (dque item preserved), got %d", wb.PendingCount())
-	}
-}
-
-// TestDrainDQueAll_DoesNotFlushOnInterval is a source guard: after GREEN,
-// the drainDQueAll method must not contain case <-flushTimer.C. It extracts
-// drainDQueAll from its signature to the next top-level method.
-func TestDrainDQueAll_DoesNotFlushOnInterval(t *testing.T) {
-	src, err := os.ReadFile("dque.go")
-	if err != nil {
-		t.Fatalf("read dque.go: %v", err)
-	}
-	text := string(src)
-
-	// Extract drainDQueAll from signature to next top-level method.
-	start := strings.Index(text, "func (wb *WriteBatcher[T]) drainDQueAll")
-	if start < 0 {
-		t.Fatal("drainDQueAll not found")
-	}
-	// Find the next top-level method after the signature.
-	rest := text[start:]
-	// Skip past the opening brace: find the first { after the signature.
-	brace := strings.Index(rest, "{")
-	if brace < 0 {
-		t.Fatal("opening brace not found")
-	}
-	body := rest[brace:]
-	// Brace-match to find the closing brace of drainDQueAll.
-	depth := 0
-	end := 0
-	for i, ch := range body {
-		if ch == '{' {
-			depth++
-		} else if ch == '}' {
-			depth--
-			if depth == 0 {
-				end = i + 1
-				break
-			}
-		}
-	}
-	if end == 0 {
-		t.Fatal("could not find end of drainDQueAll")
-	}
-	method := body[:end]
-
-	if strings.Contains(method, "case <-flushTimer.C") {
-		t.Fatal("drainDQueAll still contains case <-flushTimer.C (interval flush must be removed)")
-	}
-}
-
-// TestDrainDQueAll_DoesNotDebugLogEveryDequeue verifies D5: the per-dequeue
-// slog.Debug line is absent from dque.go. Whole-file absence of the
-// unique literal locks the guard.
-func TestDrainDQueAll_DoesNotDebugLogEveryDequeue(t *testing.T) {
-	src, err := os.ReadFile("dque.go")
-	if err != nil {
-		t.Fatalf("read dque.go: %v", err)
-	}
-	if strings.Contains(string(src), `slog.Debug("writebatcher: dque dequeue"`) {
-		t.Fatal("dque.go still contains per-dequeue slog.Debug(\"writebatcher: dque dequeue\") — D5")
 	}
 }

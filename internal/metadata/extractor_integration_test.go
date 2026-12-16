@@ -3,10 +3,14 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/jpeg"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -191,7 +195,8 @@ func TestExtractReusesAndRetiresServers(t *testing.T) {
 		}
 
 		// A file this large retires a WASM server, even though ExifTool cannot
-		// read it. A native server's memory is not tied to the file, so it is kept.
+		// read it and it has no metadata. A native server's memory is not tied
+		// to the file, so it is kept.
 		big := filepath.Join(t.TempDir(), "big.jpg")
 		if err := os.WriteFile(big, nil, 0o644); err != nil {
 			t.Fatal(err)
@@ -199,8 +204,12 @@ func TestExtractReusesAndRetiresServers(t *testing.T) {
 		if err := os.Truncate(big, retireFileBytes); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.Extract(t.Context(), big); err == nil {
-			t.Error("Extract of a file of zeros succeeded, want an error")
+		info, err := e.Extract(t.Context(), big)
+		if err != nil {
+			t.Fatalf("Extract of a file of zeros: %v", err)
+		}
+		if info.Exif != (Exif{}) || info.XMP.Packet != nil {
+			t.Errorf("Extract of a file of zeros returned metadata %+v, want none", info)
 		}
 		want := 0
 		if b.native {
@@ -271,4 +280,98 @@ func TestClose(t *testing.T) {
 	if _, err = e.Extract(t.Context(), newJPEG(t)); !errors.Is(err, ErrClosed) {
 		t.Errorf("Extract after Close = %v, want %v", err, ErrClosed)
 	}
+}
+
+// newMPFJPEG writes a JPEG whose MPF (APP2) segment describes a second JPEG
+// appended after it, as phones store HDR gain maps and depth maps.
+func newMPFJPEG(t *testing.T) string {
+	t.Helper()
+	encode := func(size int) []byte {
+		var b bytes.Buffer
+		if err := jpeg.Encode(&b, image.NewGray(image.Rect(0, 0, size, size)), nil); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	primary, second := encode(16), encode(64)
+
+	// The MPF payload is "MPF\0" and a little-endian TIFF structure with one
+	// IFD: MPFVersion, NumberOfImages and an MPEntry for each image.
+	const entries = 3
+	ifdLen := 2 + entries*12 + 4
+	tiff := binary.LittleEndian.AppendUint16([]byte("II"), 42)
+	tiff = binary.LittleEndian.AppendUint32(tiff, 8)
+	tiff = binary.LittleEndian.AppendUint16(tiff, entries)
+	entry := func(tag, typ uint16, count, value uint32) {
+		tiff = binary.LittleEndian.AppendUint16(tiff, tag)
+		tiff = binary.LittleEndian.AppendUint16(tiff, typ)
+		tiff = binary.LittleEndian.AppendUint32(tiff, count)
+		tiff = binary.LittleEndian.AppendUint32(tiff, value)
+	}
+	entry(0xB000, 7, 4, binary.LittleEndian.Uint32([]byte("0100")))
+	entry(0xB001, 4, 1, 2)
+	entry(0xB002, 7, 32, uint32(8+ifdLen))
+	tiff = binary.LittleEndian.AppendUint32(tiff, 0) // no next IFD
+
+	// The segment sits after SOI: marker, length, "MPF\0", then the TIFF data
+	// with the two 16-byte MPEntry records.
+	segLen := 2 + 4 + len(tiff) + 32
+	tiffStart := 2 + 2 + 2 + 4
+	firstLen := len(primary) + 2 + segLen
+	mpEntry := func(attr, size, offset uint32) {
+		tiff = binary.LittleEndian.AppendUint32(tiff, attr)
+		tiff = binary.LittleEndian.AppendUint32(tiff, size)
+		tiff = binary.LittleEndian.AppendUint32(tiff, offset)
+		tiff = binary.LittleEndian.AppendUint32(tiff, 0) // no dependent images
+	}
+	mpEntry(0x20030000, uint32(firstLen), 0)
+	mpEntry(0, uint32(len(second)), uint32(firstLen-tiffStart))
+
+	file := append([]byte{}, primary[:2]...) // SOI
+	file = append(file, 0xFF, 0xE2, byte(segLen>>8), byte(segLen))
+	file = append(file, "MPF\x00"...)
+	file = append(file, tiff...)
+	file = append(file, primary[2:]...)
+	file = append(file, second...)
+
+	path := filepath.Join(t.TempDir(), "mpf.jpg")
+	if err := os.WriteFile(path, file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestArgsExcludeMPFImages verifies that ExifTool's output for a JPEG with an
+// MPF image has no MPImage tags. With -b the embedded image would otherwise be
+// sent base64-encoded: about 1.2 MB of output for a typical phone photo.
+func TestArgsExcludeMPFImages(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, b backendChoice) {
+		e := startExtractor(t, b)
+		path := newMPFJPEG(t)
+		s, err := e.take()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer e.put(s, false)
+		operand, err := s.operand(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := s.Command(append(args(), operand)...)
+		if err != nil {
+			t.Fatalf("exiftool: %v", err)
+		}
+		var objects []map[string]any
+		if err := json.Unmarshal(out, &objects); err != nil || len(objects) != 1 {
+			t.Fatalf("exiftool output %q: %v", out, err)
+		}
+		if objects[0]["MPF0:NumberOfImages"] == nil {
+			t.Fatalf("the test file has no MPF segment; tags: %v", slices.Sorted(maps.Keys(objects[0])))
+		}
+		for tag := range objects[0] {
+			if strings.Contains(tag, ":MPImage") {
+				t.Errorf("output has %s; MPImage tags should be excluded", tag)
+			}
+		}
+	})
 }

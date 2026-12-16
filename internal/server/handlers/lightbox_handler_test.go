@@ -45,20 +45,6 @@ func TestLightboxByID_NoImages(t *testing.T) {
 	}
 }
 
-func TestLightboxByID_InvalidID(t *testing.T) {
-	gh := setupTestGalleryHandlers(t, &fakeHandlerQueries{})
-
-	req := httptest.NewRequest(http.MethodGet, "/lightbox/abc", nil)
-	req.SetPathValue("id", "abc")
-	w := httptest.NewRecorder()
-
-	gh.LightboxByID(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
 func TestLightboxByID_FileNotFound(t *testing.T) {
 	qh := &fakeHandlerQueries{GetFileViewByIDErr: sql.ErrNoRows}
 	gh := setupTestGalleryHandlers(t, qh)
@@ -77,21 +63,6 @@ func TestLightboxByID_FileNotFound(t *testing.T) {
 func TestLightboxByID_NavQueryError(t *testing.T) {
 	qh := &fakeHandlerQueries{GetNavErr: errors.New("db error")}
 	gh := setupTestGalleryHandlers(t, qh)
-
-	req := httptest.NewRequest(http.MethodGet, "/lightbox/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.LightboxByID(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
-func TestLightboxByID_DBConnectionError(t *testing.T) {
-	gh := setupTestGalleryHandlers(t, &fakeHandlerQueries{})
-	gh.DBRoPool = errConnPool{getErr: errors.New("no db")}
 
 	req := httptest.NewRequest(http.MethodGet, "/lightbox/1", nil)
 	req.SetPathValue("id", "1")

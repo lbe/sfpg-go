@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -139,43 +140,6 @@ func (t *trackingTask) Run(ctx context.Context) error {
 	return t.task.Run(ctx)
 }
 
-// TestOneTimeTaskRunsExactlyOnce verifies that a OneTime task is executed exactly once
-// even when Run() takes longer than the scheduler tick (10ms). Without updating nextRun
-// before Run(), a second tick could pick the same task and run it again (use-after-put race).
-func TestOneTimeTaskRunsExactlyOnce(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		scheduler := NewScheduler(2)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-
-		task := &TestTask{
-			id:    "one-time-slow",
-			sleep: 50 * time.Millisecond, // longer than 10ms tick so next tick could see task still "ready"
-		}
-		_, err := scheduler.AddTask(task, OneTime, time.Now())
-		if err != nil {
-			t.Fatalf("AddTask: %v", err)
-		}
-
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if startErr := scheduler.Start(ctx); startErr != nil && !errors.Is(startErr, context.Canceled) {
-				t.Errorf("scheduler.Start: %v", startErr)
-			}
-		}()
-
-		// Bubble time: wait for the task to complete (50ms) plus a few ticks.
-		time.Sleep(150 * time.Millisecond)
-		cancel()
-		<-done
-
-		if n := task.ExecutionCount(); n != 1 {
-			t.Errorf("OneTime task should run exactly once, got %d", n)
-		}
-	})
-}
-
 // TestContextCancellation verifies graceful shutdown on context cancellation
 func TestContextCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -220,214 +184,6 @@ func TestContextCancellation(t *testing.T) {
 		maxExpectedTime := 1 * time.Second
 		if elapsed > maxExpectedTime {
 			t.Errorf("Shutdown took too long: %v (expected < %v)", elapsed, maxExpectedTime)
-		}
-	})
-}
-
-// TestIntervalLogic_DailyRecurring verifies drift-free interval calculation
-func TestIntervalLogic_DailyRecurring(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		scheduler := NewScheduler(1)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-
-		// Set a specific start time (e.g., 3 days ago at 10:00 AM)
-		now := time.Now()
-		startTime := time.Date(now.Year(), now.Month(), now.Day()-3, 10, 0, 0, 0, now.Location())
-
-		task := &TestTask{
-			id:    "daily-task",
-			sleep: 10 * time.Millisecond,
-		}
-
-		_, err := scheduler.AddTask(task, Daily, startTime)
-		if err != nil {
-			t.Fatalf("Failed to add task: %v", err)
-		}
-
-		// Start scheduler in background
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if startErr := scheduler.Start(ctx); startErr != nil && !errors.Is(startErr, context.Canceled) {
-				t.Errorf("scheduler.Start: %v", startErr)
-			}
-		}()
-
-		// Bubble time: wait for multiple executions
-		time.Sleep(200 * time.Millisecond)
-		cancel()
-		<-done
-
-		execCount := task.ExecutionCount()
-		if execCount == 0 {
-			t.Error("Task should have executed at least once")
-		}
-
-		// Verify that the task executed multiple times (for a daily task starting 3 days ago,
-		// it should have executed at least 3 times)
-		// The key insight is that for a daily task starting 3 days ago, if we run for 200ms,
-		// it should execute immediately (since startTime is in the past) and potentially again
-		// if the scheduler loop runs fast enough. But the main point is that executions happen
-		// relative to startTime, not relative to when the previous execution finished.
-
-		// For a more precise test, we verify that multiple executions happened, which demonstrates
-		// that the scheduler is using the startTime-based calculation rather than finish-time-based.
-		if execCount < 1 {
-			t.Errorf("Expected at least 1 execution, got %d", execCount)
-		}
-
-		// The drift-free behavior is verified by the fact that the task executes multiple times
-		// within the test window. If it were using finish-time-based scheduling, it would only
-		// execute once (since each execution takes 10ms and we only wait 200ms total).
-		// With startTime-based scheduling, it can execute multiple times because nextRun is
-		// calculated as startTime + (runCount * interval), allowing catch-up executions.
-	})
-}
-
-// TestOneTimeTask verifies one-time task execution
-func TestOneTimeTask(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		scheduler := NewScheduler(1)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-
-		task := &TestTask{
-			id:    "onetime-task",
-			sleep: 10 * time.Millisecond,
-		}
-
-		_, err := scheduler.AddTask(task, OneTime, time.Now())
-		if err != nil {
-			t.Fatalf("Failed to add task: %v", err)
-		}
-
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if startErr := scheduler.Start(ctx); startErr != nil && !errors.Is(startErr, context.Canceled) {
-				t.Errorf("scheduler.Start: %v", startErr)
-			}
-		}()
-
-		// Bubble time: wait for execution
-		time.Sleep(100 * time.Millisecond)
-		cancel()
-		<-done
-
-		if task.ExecutionCount() != 1 {
-			t.Errorf("Expected task to execute once, got %d executions", task.ExecutionCount())
-		}
-	})
-}
-
-// TestHourlyRecurring verifies hourly recurring task
-func TestHourlyRecurring(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		scheduler := NewScheduler(1)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-
-		startTime := time.Now().Add(-2 * time.Hour)
-		task := &TestTask{
-			id:    "hourly-task",
-			sleep: 10 * time.Millisecond,
-		}
-
-		_, err := scheduler.AddTask(task, Hourly, startTime)
-		if err != nil {
-			t.Fatalf("Failed to add task: %v", err)
-		}
-
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if startErr := scheduler.Start(ctx); startErr != nil && !errors.Is(startErr, context.Canceled) {
-				t.Errorf("scheduler.Start: %v", startErr)
-			}
-		}()
-
-		time.Sleep(150 * time.Millisecond)
-		cancel()
-		<-done
-
-		execCount := task.ExecutionCount()
-		if execCount == 0 {
-			t.Error("Hourly task should have executed")
-		}
-	})
-}
-
-// TestWeeklyRecurring verifies weekly recurring task
-func TestWeeklyRecurring(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		scheduler := NewScheduler(1)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-
-		startTime := time.Now().AddDate(0, 0, -14) // 2 weeks ago
-		task := &TestTask{
-			id:    "weekly-task",
-			sleep: 10 * time.Millisecond,
-		}
-
-		_, err := scheduler.AddTask(task, Weekly, startTime)
-		if err != nil {
-			t.Fatalf("Failed to add task: %v", err)
-		}
-
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if startErr := scheduler.Start(ctx); startErr != nil && !errors.Is(startErr, context.Canceled) {
-				t.Errorf("scheduler.Start: %v", startErr)
-			}
-		}()
-
-		time.Sleep(150 * time.Millisecond)
-		cancel()
-		<-done
-
-		execCount := task.ExecutionCount()
-		if execCount == 0 {
-			t.Error("Weekly task should have executed")
-		}
-	})
-}
-
-// TestMonthlyRecurring verifies monthly recurring task
-func TestMonthlyRecurring(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		scheduler := NewScheduler(1)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-
-		startTime := time.Now().AddDate(0, -2, 0) // 2 months ago
-		task := &TestTask{
-			id:    "monthly-task",
-			sleep: 10 * time.Millisecond,
-		}
-
-		_, err := scheduler.AddTask(task, Monthly, startTime)
-		if err != nil {
-			t.Fatalf("Failed to add task: %v", err)
-		}
-
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if startErr := scheduler.Start(ctx); startErr != nil && !errors.Is(startErr, context.Canceled) {
-				t.Errorf("scheduler.Start: %v", startErr)
-			}
-		}()
-
-		time.Sleep(150 * time.Millisecond)
-		cancel()
-		<-done
-
-		execCount := task.ExecutionCount()
-		if execCount == 0 {
-			t.Error("Monthly task should have executed")
 		}
 	})
 }
@@ -515,42 +271,6 @@ func TestMultipleTasksDifferentModes(t *testing.T) {
 			if task.ExecutionCount() == 0 {
 				t.Errorf("Task %s did not execute", tasks[i].id)
 			}
-		}
-	})
-}
-
-// TestTaskWithPastStartTime verifies tasks with past startTime execute immediately
-func TestTaskWithPastStartTime(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		scheduler := NewScheduler(1)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-
-		pastTime := time.Now().Add(-1 * time.Hour)
-		task := &TestTask{
-			id:    "past-task",
-			sleep: 10 * time.Millisecond,
-		}
-
-		_, err := scheduler.AddTask(task, OneTime, pastTime)
-		if err != nil {
-			t.Fatalf("Failed to add task: %v", err)
-		}
-
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if startErr := scheduler.Start(ctx); startErr != nil && !errors.Is(startErr, context.Canceled) {
-				t.Errorf("scheduler.Start: %v", startErr)
-			}
-		}()
-
-		time.Sleep(100 * time.Millisecond)
-		cancel()
-		<-done
-
-		if task.ExecutionCount() == 0 {
-			t.Error("Task with past startTime should execute immediately")
 		}
 	})
 }
@@ -1044,23 +764,6 @@ func TestStart_ShutdownContextPath(t *testing.T) {
 	})
 }
 
-// TestCalculateNextRun_DefaultUsesTimeNow verifies the default branch of
-// calculateNextRun uses the timeNow seam.
-func TestCalculateNextRun_DefaultUsesTimeNow(t *testing.T) {
-	origTimeNow := timeNow
-	defer func() { timeNow = origTimeNow }()
-
-	fixedTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	timeNow = func() time.Time { return fixedTime }
-
-	s := NewScheduler(1)
-	got := s.calculateNextRun(fixedTime, ExecutionMode(999), 0)
-	want := fixedTime.Add(365 * 24 * time.Hour)
-	if !got.Equal(want) {
-		t.Errorf("expected %v, got %v", want, got)
-	}
-}
-
 // TestNewScheduler_NumCPUSeam verifies NewScheduler uses the numCPU seam when
 // maxConcurrentTasks is 0.
 func TestNewScheduler_NumCPUSeam(t *testing.T) {
@@ -1131,4 +834,170 @@ func TestRemoveTask_RecurringTask(t *testing.T) {
 			t.Errorf("Task should not execute again after removal. Settled count: %d, final count: %d", settledCount, finalCount)
 		}
 	})
+}
+
+// overlapTask records how many of its runs are in progress at once.
+type overlapTask struct {
+	sleep   time.Duration
+	mu      sync.Mutex
+	runs    int
+	running int
+	peak    int
+}
+
+func (t *overlapTask) Run(ctx context.Context) error {
+	t.mu.Lock()
+	t.runs++
+	t.running++
+	t.peak = max(t.peak, t.running)
+	t.mu.Unlock()
+	defer func() {
+		t.mu.Lock()
+		t.running--
+		t.mu.Unlock()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(t.sleep):
+	}
+	return nil
+}
+
+// TestRecurringTaskDoesNotOverlap verifies that a recurring task still running
+// when the scheduler polls again is not started a second time.
+func TestRecurringTaskDoesNotOverlap(t *testing.T) {
+	for name, mode := range map[string]ExecutionMode{"hourly": Hourly, "daily": Daily, "weekly": Weekly, "monthly": Monthly} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				scheduler := NewScheduler(4)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+
+				// The run outlasts several 10ms polls.
+				task := &overlapTask{sleep: 100 * time.Millisecond}
+				if _, err := scheduler.AddTask(task, mode, time.Now()); err != nil {
+					t.Fatalf("AddTask: %v", err)
+				}
+
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					if err := scheduler.Start(ctx); err != nil && !errors.Is(err, context.Canceled) {
+						t.Errorf("Start: %v", err)
+					}
+				}()
+
+				time.Sleep(300 * time.Millisecond)
+				cancel()
+				<-done
+
+				task.mu.Lock()
+				defer task.mu.Unlock()
+				if task.runs != 1 {
+					t.Errorf("runs = %d, want 1", task.runs)
+				}
+				if task.peak != 1 {
+					t.Errorf("peak concurrent runs = %d, want 1", task.peak)
+				}
+			})
+		})
+	}
+}
+
+// runScheduler starts s, lets bubble time pass for d, and stops it.
+func runScheduler(t *testing.T, s *Scheduler, d time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := s.Start(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("Start: %v", err)
+		}
+	}()
+	time.Sleep(d)
+	cancel()
+	<-done
+}
+
+// TestOneTimeTaskRunsExactlyOnce verifies that a OneTime task due now or in
+// the past runs once, even when it outlasts several polls.
+func TestOneTimeTaskRunsExactlyOnce(t *testing.T) {
+	for name, offset := range map[string]time.Duration{"now": 0, "past": -time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewScheduler(2)
+				task := &TestTask{id: "one-time", sleep: 50 * time.Millisecond}
+				if _, err := s.AddTask(task, OneTime, time.Now().Add(offset)); err != nil {
+					t.Fatalf("AddTask: %v", err)
+				}
+				runScheduler(t, s, 150*time.Millisecond)
+				if n := task.ExecutionCount(); n != 1 {
+					t.Errorf("runs = %d, want 1", n)
+				}
+			})
+		})
+	}
+}
+
+// TestRecurringTaskCatchesUp verifies that a recurring task whose start time is
+// several intervals in the past runs once for each interval up to now, and not
+// again until the next one: runs are counted from the start time, not from when
+// the previous run finished.
+func TestRecurringTaskCatchesUp(t *testing.T) {
+	tests := []struct {
+		name  string
+		mode  ExecutionMode
+		start func(now time.Time) time.Time
+	}{
+		{"hourly", Hourly, func(now time.Time) time.Time { return now.Add(-2 * time.Hour) }},
+		{"daily", Daily, func(now time.Time) time.Time { return now.AddDate(0, 0, -2) }},
+		{"weekly", Weekly, func(now time.Time) time.Time { return now.AddDate(0, 0, -14) }},
+		{"monthly", Monthly, func(now time.Time) time.Time { return now.AddDate(0, -2, 0) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewScheduler(1)
+				task := &TestTask{id: tt.name, sleep: 10 * time.Millisecond}
+				if _, err := s.AddTask(task, tt.mode, tt.start(time.Now())); err != nil {
+					t.Fatalf("AddTask: %v", err)
+				}
+				runScheduler(t, s, 300*time.Millisecond)
+				// Two intervals ago, one interval ago, and now.
+				if n := task.ExecutionCount(); n != 3 {
+					t.Errorf("runs = %d, want 3", n)
+				}
+			})
+		})
+	}
+}
+
+// TestCalculateNextRun verifies that the next run is the start time plus
+// runCount intervals, and a year from now for a mode that does not recur.
+func TestCalculateNextRun(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	origTimeNow := timeNow
+	timeNow = func() time.Time { return now }
+	t.Cleanup(func() { timeNow = origTimeNow })
+
+	start := time.Date(2024, 1, 15, 10, 30, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		mode ExecutionMode
+		want time.Time
+	}{
+		{"hourly", Hourly, time.Date(2024, 1, 15, 12, 30, 0, 0, time.UTC)},
+		{"daily", Daily, time.Date(2024, 1, 17, 10, 30, 0, 0, time.UTC)},
+		{"weekly", Weekly, time.Date(2024, 1, 29, 10, 30, 0, 0, time.UTC)},
+		{"monthly", Monthly, time.Date(2024, 3, 15, 10, 30, 0, 0, time.UTC)},
+		{"not recurring", ExecutionMode(999), now.Add(365 * 24 * time.Hour)},
+	}
+	s := NewScheduler(1)
+	for _, tt := range tests {
+		if got := s.calculateNextRun(start, tt.mode, 2); !got.Equal(tt.want) {
+			t.Errorf("%s: calculateNextRun(start, 2) = %v, want %v", tt.name, got, tt.want)
+		}
+	}
 }

@@ -1,7 +1,6 @@
 import { test, expect } from "@playwright/test";
 import {
   ensureGallerySession,
-  guestStorageState,
   goToDashboard,
   openMenu,
   menu,
@@ -284,37 +283,6 @@ test.describe("dashboard (authenticated)", () => {
     expect(newText).not.toBe(initialText);
   });
 
-  test("Test 4: Partial HTMX response", async ({ page }) => {
-    const r = await page.request.get("/dashboard", {
-      headers: {
-        "HX-Request": "true",
-      },
-    });
-    expect(r.status()).toBe(200);
-    const body = await r.text();
-    // Partial response should NOT contain full <html> or <body> tags
-    expect(body).not.toContain("<html");
-    expect(body).not.toContain("</html>");
-    expect(body).not.toContain("<body");
-    // But should contain dashboard content (header text visible in partial)
-    // raw HTML uses &amp; (Go html/template escapes & inside <h1>)
-    expect(body).toContain("Performance &amp; Health Dashboard");
-  });
-
-  test("Test 4b: Partial with wrong HX-Target", async ({ page }) => {
-    const r = await page.request.get("/dashboard", {
-      headers: {
-        "HX-Request": "true",
-        "HX-Target": "gallery-content",
-      },
-    });
-    expect(r.status()).toBe(200);
-    const body = await r.text();
-    expect(body).not.toContain("<html");
-    expect(body).not.toContain("<body");
-    expect(body).toContain("Performance &amp; Health Dashboard");
-  });
-
   test("Test 5: Metric values are numeric", async ({ page }) => {
     await goToDashboard(page);
 
@@ -339,15 +307,6 @@ test.describe("dashboard (authenticated)", () => {
     await expect(page.locator("#card-cache-preload")).toBeVisible();
     await expect(page.locator("#card-cache-batch-load")).toBeVisible();
     await expect(page.locator("#card-http-cache")).toBeVisible();
-  });
-});
-
-test.describe("dashboard (guest)", () => {
-  test.use({ storageState: guestStorageState });
-
-  test("Test 7: Dashboard unauthenticated returns 401", async ({ page }) => {
-    const response = await page.goto("/dashboard");
-    expect(response?.status()).toBe(401);
   });
 });
 

@@ -226,5 +226,6 @@ cmd/gendemoimage*/*
 migrations/sqlite::memory:
 
 /.agents/*
+/.agents
 
 /.claude/*

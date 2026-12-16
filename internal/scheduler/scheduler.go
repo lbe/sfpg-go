@@ -82,9 +82,10 @@ type scheduledTask struct {
 	mode              ExecutionMode
 	startTime         time.Time
 	nextRun           time.Time
+	running           bool         // A run is in progress; protected by mu
 	runCount          atomic.Int64 // Number of times this task has executed
 	markedForDeletion atomic.Bool  // Flag indicating task should not be scheduled again
-	mu                sync.Mutex   // Protects nextRun updates
+	mu                sync.Mutex   // Protects nextRun and running
 }
 
 // Scheduler manages the execution of tasks with configurable concurrency limits.
@@ -282,6 +283,11 @@ func (s *Scheduler) executeReadyTasks(ctx context.Context) time.Duration {
 			continue
 		}
 		st.mu.Lock()
+		if st.running {
+			// executeTask sets the next run and wakes the loop when it finishes.
+			st.mu.Unlock()
+			continue
+		}
 		nextRun := st.nextRun
 		if !nextRun.After(now) {
 			readyTasks = append(readyTasks, st)
@@ -304,15 +310,11 @@ func (s *Scheduler) executeReadyTasks(ctx context.Context) time.Duration {
 		// Try to acquire semaphore (non-blocking check first)
 		select {
 		case s.semaphore <- struct{}{}:
-			// For OneTime tasks, mark nextRun immediately to prevent double-scheduling
-			// This must happen BEFORE spawning the goroutine to prevent another tick
-			// from seeing this task as ready while it's being executed
-			if st.mode == OneTime {
-				st.mu.Lock()
-				st.nextRun = timeNow().Add(365 * 24 * time.Hour)
-				st.mu.Unlock()
-			}
-			// Acquired, can execute
+			// Mark the task running before the goroutine starts, so the next
+			// poll does not start it again while it runs.
+			st.mu.Lock()
+			st.running = true
+			st.mu.Unlock()
 			s.wg.Add(1)
 			go s.executeTask(ctx, st)
 		default:
@@ -363,7 +365,9 @@ func (s *Scheduler) executeTask(ctx context.Context, st *scheduledTask) {
 	st.mu.Lock()
 	runCount := st.runCount.Add(1)
 	st.nextRun = s.calculateNextRun(st.startTime, st.mode, runCount)
+	st.running = false
 	st.mu.Unlock()
+	s.signalWake()
 
 	if st.markedForDeletion.Load() {
 		s.mu.Lock()

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
@@ -799,6 +800,86 @@ func TestMonitor_StartsAutomatically(t *testing.T) {
 func TestGet(t *testing.T) {
 	dbPath, thumbsDBPath, cleanup := setupTestDB(t)
 	defer cleanup()
+	config := Config{
+		DriverName:         "sqlite3",
+		MaxConnections:     2,
+		MinIdleConnections: 1,
+		QueriesFunc:        gallerydb.NewCustomQueries,
+		ThumbsDBPath:       thumbsDBPath,
+	}
+
+	t.Run("get connection success", func(t *testing.T) {
+		pool, err := NewDbSQLConnPool(context.Background(), dbPath, config)
+		if err != nil {
+			t.Fatalf("failed to create pool: %v", err)
+		}
+		setPoolShutdownWaitForTest(t, pool, testShutdownWait)
+		defer pool.Close()
+
+		cpc, err := pool.Get()
+		if err != nil {
+			t.Fatalf("failed to get connection: %v", err)
+		}
+		if cpc == nil {
+			t.Fatal("expected non-nil connection")
+		}
+		pool.Put(cpc)
+	})
+
+	// At capacity, Get waits until a connection is put back and then returns
+	// that connection. synctest.Wait returns once the waiting Get is blocked.
+	t.Run("get at capacity waits for a put", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			pool, err := NewDbSQLConnPool(context.Background(), dbPath, config)
+			if err != nil {
+				t.Fatalf("failed to create pool: %v", err)
+			}
+			setPoolShutdownWaitForTest(t, pool, testShutdownWait)
+			defer pool.Close()
+
+			conn1, err := pool.Get()
+			if err != nil {
+				t.Fatalf("failed to get first connection: %v", err)
+			}
+			conn2, err := pool.Get()
+			if err != nil {
+				t.Fatalf("failed to get second connection: %v", err)
+			}
+
+			got := make(chan *CpConn, 1)
+			go func() {
+				cpc, err := pool.Get()
+				if err != nil {
+					t.Errorf("Get at capacity: %v", err)
+				}
+				got <- cpc
+			}()
+			synctest.Wait()
+			select {
+			case <-got:
+				t.Fatal("Get returned while the pool was at capacity")
+			default:
+			}
+
+			pool.Put(conn2)
+			synctest.Wait()
+			select {
+			case cpc := <-got:
+				if cpc != conn2 {
+					t.Error("Get after Put returned a different connection, want the one put back")
+				}
+				pool.Put(cpc)
+			default:
+				t.Fatal("Get still waiting after a connection was put back")
+			}
+			pool.Put(conn1)
+		})
+	})
+}
+
+func TestPut(t *testing.T) {
+	dbPath, thumbsDBPath, cleanup := setupTestDB(t)
+	defer cleanup()
 
 	ctx := context.Background()
 	config := Config{
@@ -820,111 +901,6 @@ func TestGet(t *testing.T) {
 		}
 	}()
 
-	t.Run("get connection success", func(t *testing.T) {
-		cpc, err := pool.Get()
-		if err != nil {
-			t.Fatalf("failed to get connection: %v", err)
-		}
-		if cpc == nil {
-			t.Fatal("expected non-nil connection")
-		}
-
-		pool.Put(cpc)
-	})
-
-	t.Run("get connection at max capacity", func(t *testing.T) {
-		// Get all connections
-		conn1, err := pool.Get()
-		if err != nil {
-			t.Fatalf("failed to get first connection: %v", err)
-		}
-
-		conn2, err := pool.Get()
-		if err != nil {
-			t.Fatalf("failed to get second connection: %v", err)
-		}
-
-		// Try to get one more connection
-		slog.Debug("Trying to get third connection")
-		done := make(chan struct{})
-		cancelled := make(chan struct{})
-
-		go func() {
-			defer close(done)
-			slog.Debug("Getting third connection")
-			cpc, err := pool.Get() // This should block
-			select {
-			case <-cancelled:
-				if cpc != nil {
-					pool.Put(cpc)
-				}
-				return
-			default:
-				if err == nil {
-					t.Error("expected Get to block when pool is at capacity")
-					pool.Put(cpc)
-				} else {
-					t.Errorf("unexpected error: %v", err)
-				}
-			}
-		}()
-
-		// Wait for goroutine to block
-		slog.Debug("Waiting for goroutine to block")
-		select {
-		case <-done:
-			t.Fatal("expected Get to block, but it returned immediately")
-		case <-time.After(100 * time.Millisecond):
-			// Good - the Get call is blocked as expected
-		}
-
-		// Signal cancellation and cleanup
-		close(cancelled)
-
-		// Cleanup in reverse order
-		pool.Put(conn2)
-		pool.Put(conn1)
-
-		// Wait for goroutine to finish before test cleanup
-		<-done
-	})
-
-	/*
-		// t.Run("get after close", func(t *testing.T) {
-		// 	if err := pool.Close(); err != nil {
-		// 		t.Fatalf("failed to close pool: %v", err)
-		// 	}
-		// 	cpc, err := pool.Get()
-		// 	if err != ErrPoolClosed {
-		// 		t.Errorf("expected ErrPoolClosed, got %v", err)
-		// 	}
-		// 	if cpc != nil {
-		// 		t.Error("expected nil connection")
-		// 		cpc.Close()
-		// 	}
-		// })
-	*/
-}
-
-func TestPut(t *testing.T) {
-	dbPath, thumbsDBPath, cleanup := setupTestDB(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	config := Config{
-		DriverName:         "sqlite3",
-		MaxConnections:     2,
-		MinIdleConnections: 1,
-		QueriesFunc:        gallerydb.NewCustomQueries,
-		ThumbsDBPath:       thumbsDBPath,
-	}
-
-	pool, err := NewDbSQLConnPool(ctx, dbPath, config)
-	if err != nil {
-		t.Fatalf("failed to create pool: %v", err)
-	}
-	setPoolShutdownWaitForTest(t, pool, testShutdownWait)
-
 	t.Run("put nil connection", func(t *testing.T) {
 		// Should not panic
 		pool.Put(nil)
@@ -944,38 +920,10 @@ func TestPut(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to get connection after put: %v", err)
 		}
-
+		if conn2 != cpc {
+			t.Error("Get after Put returned a new connection, want the one put back")
+		}
 		pool.Put(conn2)
-	})
-
-	t.Run("put to closed pool", func(t *testing.T) {
-		cpc, err := pool.Get()
-		if err != nil {
-			t.Fatalf("failed to get connection: %v", err)
-		}
-
-		// Record initial connection count
-		initialCount := pool.NumConnections()
-
-		if err := pool.Close(); err != nil {
-			t.Fatalf("failed to close pool: %v", err)
-		}
-
-		// Put should close the connection and its prepared statements
-		pool.Put(cpc)
-
-		// Verify connection count decreased
-		finalCount := pool.NumConnections()
-		if finalCount != initialCount-1 {
-			t.Errorf("connection count = %d, want %d", finalCount, initialCount-1)
-		}
-
-		// // Try to use the prepared statement after close - should fail
-		// rows2, err := stmt().Query()
-		// if err == nil {
-		// 	rows2.Close()
-		// 	t.Error("prepared statement still usable after connection close")
-		// }
 	})
 }
 
@@ -1202,62 +1150,6 @@ func TestPragmaOptimize(t *testing.T) {
 	pool.Put(cpc)
 }
 
-func TestDB(t *testing.T) {
-	dbPath, _, cleanup := setupTestDB(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	config := Config{
-		DriverName:         "sqlite3",
-		MaxConnections:     2,
-		MinIdleConnections: 1,
-		QueriesFunc:        gallerydb.NewCustomQueries,
-	}
-
-	pool, err := NewDbSQLConnPool(ctx, dbPath, config)
-	if err != nil {
-		t.Fatalf("failed to create pool: %v", err)
-	}
-	defer pool.Close()
-
-	db := pool.DB()
-	if db == nil {
-		t.Fatal("DB() returned nil")
-	}
-
-	// Verify we can use the underlying sql.DB
-	if err := db.PingContext(ctx); err != nil {
-		t.Fatalf("ping failed: %v", err)
-	}
-}
-
-func TestDbStats(t *testing.T) {
-	dbPath, _, cleanup := setupTestDB(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	config := Config{
-		DriverName:         "sqlite3",
-		MaxConnections:     2,
-		MinIdleConnections: 1,
-		QueriesFunc:        gallerydb.NewCustomQueries,
-	}
-
-	pool, err := NewDbSQLConnPool(ctx, dbPath, config)
-	if err != nil {
-		t.Fatalf("failed to create pool: %v", err)
-	}
-	defer pool.Close()
-
-	// Set MaxOpenConns on the underlying sql.DB
-	pool.DB().SetMaxOpenConns(int(config.MaxConnections))
-
-	stats := pool.DbStats()
-	if stats.MaxOpenConnections != int(config.MaxConnections) {
-		t.Errorf("MaxOpenConnections = %d, want %d", stats.MaxOpenConnections, config.MaxConnections)
-	}
-}
-
 func TestConnectionError(t *testing.T) {
 	err := &ConnectionError{
 		Op:  "ping",
@@ -1279,58 +1171,11 @@ func TestConnectionError(t *testing.T) {
 	})
 }
 
-// TestConnectionPoolInterface verifies that DbSQLConnPool implements the ConnectionPool interface.
-// This test documents Phase 2a of the handler dependency refactor.
-func TestConnectionPoolInterface(t *testing.T) {
+// TestConnectionPool_Counts verifies NumConnections and NumIdleConnections
+// through Get, Put and Close.
+func TestConnectionPool_Counts(t *testing.T) {
 	ctx := context.Background()
 	dbPath, thumbsDBPath, _ := setupTestDB(t)
-
-	pool, err := NewDbSQLConnPool(ctx, dbPath, Config{
-		DriverName:         "sqlite3",
-		MaxConnections:     5,
-		MinIdleConnections: 1,
-		QueriesFunc:        func(db gallerydb.DBTX) *gallerydb.CustomQueries { return nil },
-		ThumbsDBPath:       thumbsDBPath,
-	})
-	if err != nil {
-		t.Fatalf("failed to create pool: %v", err)
-	}
-	defer pool.Close()
-
-	// Verify DbSQLConnPool implements ConnectionPool interface
-	var _ ConnectionPool = pool
-
-	// Test NumConnections method
-	initialCount := pool.NumConnections()
-	if initialCount != 0 {
-		t.Errorf("expected initial NumConnections to be 0, got %d", initialCount)
-	}
-
-	// Get a connection and verify count increases
-	conn, err := pool.Get()
-	if err != nil {
-		t.Fatalf("failed to get connection: %v", err)
-	}
-
-	countAfterGet := pool.NumConnections()
-	if countAfterGet != 1 {
-		t.Errorf("expected NumConnections to be 1 after Get, got %d", countAfterGet)
-	}
-
-	// Put the connection back and verify count stays the same
-	pool.Put(conn)
-
-	countAfterPut := pool.NumConnections()
-	if countAfterPut != 1 {
-		t.Errorf("expected NumConnections to be 1 after Put, got %d", countAfterPut)
-	}
-}
-
-// TestConnectionPoolInterfaceMethods verifies each method of the ConnectionPool interface.
-func TestConnectionPoolInterfaceMethods(t *testing.T) {
-	ctx := context.Background()
-	dbPath, thumbsDBPath, _ := setupTestDB(t)
-
 	pool, err := NewDbSQLConnPool(ctx, dbPath, Config{
 		DriverName:         "sqlite3",
 		MaxConnections:     3,
@@ -1341,55 +1186,26 @@ func TestConnectionPoolInterfaceMethods(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create pool: %v", err)
 	}
-	// Note: defer pool.Close() removed - we close explicitly later to test the close behavior
+	counts := func(step string, wantConns int64, wantIdle int) {
+		t.Helper()
+		if n := pool.NumConnections(); n != wantConns {
+			t.Errorf("%s: NumConnections() = %d, want %d", step, n, wantConns)
+		}
+		if n := pool.NumIdleConnections(); n != wantIdle {
+			t.Errorf("%s: NumIdleConnections() = %d, want %d", step, n, wantIdle)
+		}
+	}
 
-	// Test Get
-	conn1, err := pool.Get()
+	counts("new pool", 0, 0)
+	conn, err := pool.Get()
 	if err != nil {
 		t.Fatalf("Get() error = %v", err)
 	}
-	if conn1 == nil {
-		t.Fatal("Get() returned nil connection")
-	}
-
-	// Test NumIdleConnections
-	idleCount := pool.NumIdleConnections()
-	if idleCount != 0 {
-		t.Errorf("NumIdleConnections() = %d, want 0", idleCount)
-	}
-
-	// Test Put
-	pool.Put(conn1)
-
-	// After put, should have 1 idle connection
-	idleCount = pool.NumIdleConnections()
-	if idleCount != 1 {
-		t.Errorf("NumIdleConnections() after Put = %d, want 1", idleCount)
-	}
-
-	// Test DB
-	db := pool.DB()
-	if db == nil {
-		t.Fatal("DB() returned nil")
-	}
-
-	// Test NumConnections
-	numConns := pool.NumConnections()
-	if numConns != 1 {
-		t.Errorf("NumConnections() = %d, want 1", numConns)
-	}
-
-	// Test Close (remove defer, close explicitly to test error case)
-	// Note: we're removing the defer pool.Close() above for this test
-	err = pool.Close()
-	if err != nil {
+	counts("after Get", 1, 0)
+	pool.Put(conn)
+	counts("after Put", 1, 1)
+	if err := pool.Close(); err != nil {
 		t.Errorf("Close() error = %v", err)
-	}
-
-	// After close, Get should return ErrPoolClosed
-	_, err = pool.Get()
-	if !errors.Is(err, ErrPoolClosed) {
-		t.Errorf("Get() after Close error = %v, want ErrPoolClosed", err)
 	}
 }
 

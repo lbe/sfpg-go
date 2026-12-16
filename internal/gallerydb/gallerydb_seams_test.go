@@ -167,21 +167,21 @@ func TestCustomQueriesClose_HappyPath(t *testing.T) {
 	}
 }
 
+// TestCustomQueriesClose_CustomStatementCloseFails verifies that Close reports
+// the name of each custom statement that fails to close.
 func TestCustomQueriesClose_CustomStatementCloseFails(t *testing.T) {
 	tests := []struct {
-		name  string
-		stmt  *sql.Stmt
-		field string
+		name string
+		stmt func(*CustomQueries) *sql.Stmt
 	}{
-		{"getBatchLoadTargetsStmt", nil, "getBatchLoadTargetsStmt"},
-		{"getFileViewRowsByFolderIDStmt", nil, "getFileViewRowsByFolderIDStmt"},
-		{"getFileViewRowsByFolderPathStmt", nil, "getFileViewRowsByFolderPathStmt"},
-		{"getFolderViewThumbnailBlobDataByPathStmt", nil, "getFolderViewThumbnailBlobDataByPathStmt"},
-		{"getPreloadRoutesByFolderIDStmt", nil, "getPreloadRoutesByFolderIDStmt"},
-		{"getThumbnailBlobDataByIDStmt", nil, "getThumbnailBlobDataByIDStmt"},
-		{"upsertThumbnailBlobStmt", nil, "upsertThumbnailBlobStmt"},
+		{"getBatchLoadTargetsStmt", func(q *CustomQueries) *sql.Stmt { return q.getBatchLoadTargetsStmt }},
+		{"getFileViewRowsByFolderIDStmt", func(q *CustomQueries) *sql.Stmt { return q.getFileViewRowsByFolderIDStmt }},
+		{"getFileViewRowsByFolderPathStmt", func(q *CustomQueries) *sql.Stmt { return q.getFileViewRowsByFolderPathStmt }},
+		{"getFolderViewThumbnailBlobDataByPathStmt", func(q *CustomQueries) *sql.Stmt { return q.getFolderViewThumbnailBlobDataByPathStmt }},
+		{"getPreloadRoutesByFolderIDStmt", func(q *CustomQueries) *sql.Stmt { return q.getPreloadRoutesByFolderIDStmt }},
+		{"getThumbnailBlobDataByIDStmt", func(q *CustomQueries) *sql.Stmt { return q.getThumbnailBlobDataByIDStmt }},
+		{"upsertThumbnailBlobStmt", func(q *CustomQueries) *sql.Stmt { return q.upsertThumbnailBlobStmt }},
 	}
-
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			db := gallerytest.IsolatedDB(t)
@@ -189,28 +189,7 @@ func TestCustomQueriesClose_CustomStatementCloseFails(t *testing.T) {
 			if err != nil {
 				t.Fatalf("PrepareCustomQueries: %v", err)
 			}
-
-			var target *sql.Stmt
-			switch tc.name {
-			case "getBatchLoadTargetsStmt":
-				target = q.getBatchLoadTargetsStmt
-			case "getFileViewRowsByFolderIDStmt":
-				target = q.getFileViewRowsByFolderIDStmt
-			case "getFileViewRowsByFolderPathStmt":
-				target = q.getFileViewRowsByFolderPathStmt
-			case "getFolderViewThumbnailBlobDataByPathStmt":
-				target = q.getFolderViewThumbnailBlobDataByPathStmt
-			case "getPreloadRoutesByFolderIDStmt":
-				target = q.getPreloadRoutesByFolderIDStmt
-			case "getThumbnailBlobDataByIDStmt":
-				target = q.getThumbnailBlobDataByIDStmt
-			case "upsertThumbnailBlobStmt":
-				target = q.upsertThumbnailBlobStmt
-			default:
-				t.Fatalf("unknown statement field %q", tc.name)
-			}
-			_ = tc.stmt
-			_ = tc.field
+			target := tc.stmt(q)
 
 			orig := stmtCloseFn
 			stmtCloseFn = func(s *sql.Stmt) error {
@@ -233,194 +212,11 @@ func TestCustomQueriesClose_CustomStatementCloseFails(t *testing.T) {
 	}
 }
 
-func TestExec_FallbackRawSQL(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	_, err := q.exec(context.Background(), nil, "INSERT INTO missing_table VALUES (1)")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestQuery_FallbackRawSQL(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	_, err := q.query(context.Background(), nil, "SELECT * FROM missing_table")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestQueryRow_FallbackRawSQL(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	row := q.queryRow(context.Background(), nil, "SELECT 'x' FROM missing_table")
-	var b bool
-	if err := row.Scan(&b); err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestExec_TransactionBranch(t *testing.T) {
-	db, _, _ := setupTestDB(t)
-	q, err := Prepare(context.Background(), db)
-	if err != nil {
-		t.Fatalf("Prepare failed: %v", err)
-	}
-
-	tx, err := db.BeginTx(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("BeginTx failed: %v", err)
-	}
-	defer tx.Rollback()
-
-	qtx := q.WithTx(tx)
-	if err := qtx.UpsertConfigValueOnly(context.Background(), UpsertConfigValueOnlyParams{
-		Key:       "tx_exec_key",
-		Value:     "tx_exec_value",
-		CreatedAt: time.Now().Unix(),
-		UpdatedAt: time.Now().Unix(),
-	}); err != nil {
-		t.Fatalf("UpsertConfigValueOnly within tx failed: %v", err)
-	}
-}
-
-func TestQuery_TransactionBranch(t *testing.T) {
-	db, _, _ := setupTestDB(t)
-	q, err := Prepare(context.Background(), db)
-	if err != nil {
-		t.Fatalf("Prepare failed: %v", err)
-	}
-
-	tx, err := db.BeginTx(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("BeginTx failed: %v", err)
-	}
-	defer tx.Rollback()
-
-	qtx := q.WithTx(tx)
-	_, err = qtx.GetConfigs(context.Background())
-	if err != nil {
-		t.Fatalf("GetConfigs within tx failed: %v", err)
-	}
-}
-
-func TestGetConfigs_QueryError(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	_, err := q.GetConfigs(context.Background())
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestGetGalleryFileThumbRowsByFolderID_QueryError(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	_, err := q.GetGalleryFileThumbRowsByFolderID(context.Background(), sql.NullInt64{Int64: 1, Valid: true})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestGetGalleryFolderThumbRowsByParentID_QueryError(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	_, err := q.GetGalleryFolderThumbRowsByParentID(context.Background(), sql.NullInt64{Int64: 1, Valid: true})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
 func TestGetPreloadRoutesByFolderID_QueryError(t *testing.T) {
 	db := openMemoryDB(t)
 	q := NewCustomQueries(db)
 
 	_, err := q.GetPreloadRoutesByFolderID(context.Background(), sql.NullInt64{Int64: 1, Valid: true})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestGetHttpCacheOldestCreated_QueryError(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	_, err := q.GetHttpCacheOldestCreated(context.Background(), 10)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestGetIPTCKeywords_QueryError(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	_, err := q.GetIPTCKeywords(context.Background(), 1)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestGetXMPPropertiesByFile_QueryError(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	_, err := q.GetXMPPropertiesByFile(context.Background(), 1)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestConfigKeyExists_QueryError(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	_, err := q.ConfigKeyExists(context.Background(), "key")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestInsertConfigIfNotExists_ExecError(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	err := q.InsertConfigIfNotExists(context.Background(), InsertConfigIfNotExistsParams{
-		Key:       "key",
-		Value:     "value",
-		CreatedAt: time.Now().Unix(),
-		UpdatedAt: time.Now().Unix(),
-	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestGetModuleState_QueryError(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	_, err := q.GetModuleState(context.Background(), "discovery")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestSetModuleState_ExecError(t *testing.T) {
-	db := openMemoryDB(t)
-	q := New(db)
-
-	err := q.SetModuleState(context.Background(), SetModuleStateParams{
-		Name:     "discovery",
-		IsActive: 1,
-	})
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}

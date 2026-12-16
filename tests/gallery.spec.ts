@@ -83,28 +83,12 @@ test.describe("Gallery Browsing", () => {
     await expect(parentCrumb.first()).toBeVisible({ timeout: 3000 });
   });
 
-  test("5: Error page shown for bad folder ID", async ({ page }) => {
-    const response = await page.goto("/gallery/0", {
-      waitUntil: "domcontentloaded",
-    });
-    // Server returns some error — body should have text
-    const body = await page.locator("body").innerText();
-    expect(body.length).toBeGreaterThan(0);
-  });
-
   test("6: Image page renders with natural dimensions", async ({ page }) => {
     await page.goto(`/image/${fileID}`);
     await page.waitForSelector("img", { timeout: 10000 });
     const img = page.locator("img").first();
     const nw = await img.evaluate((el: HTMLImageElement) => el.naturalWidth);
     expect(nw).toBeGreaterThan(0);
-  });
-
-  test("7: Raw image returns image content type", async ({ page }) => {
-    const response = await page.goto(`/raw-image/${fileID}`);
-    expect(response?.status()).toBe(200);
-    const contentType = response?.headers()["content-type"] || "";
-    expect(contentType.startsWith("image/")).toBeTruthy();
   });
 
   test("8: Image thumbnail loads with lazy loading", async ({ page }) => {

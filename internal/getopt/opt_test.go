@@ -37,7 +37,7 @@ const validTestSecret = "test-secret-with-at-least-32-bytes-long!!"
 func TestParse_NegativeDelayCoerced(t *testing.T) {
 	resetEnv()
 	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
 	os.Args = []string{"cmd", "-debug-delay-ms=-10"}
 	opt := Parse()
 	if opt.DebugDelayMS.Int != 0 {
@@ -45,128 +45,10 @@ func TestParse_NegativeDelayCoerced(t *testing.T) {
 	}
 }
 
-func TestParse_HTTPCacheDefault(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	opt := Parse()
-	// No defaults - should be zero value (false) and not set
-	if opt.EnableHTTPCache.Bool != false {
-		t.Fatalf("expected zero value http-cache false, got %v", opt.EnableHTTPCache.Bool)
-	}
-	if opt.EnableHTTPCache.IsSet != false {
-		t.Fatalf("expected EnableHTTPCache.IsSet=false, got %v", opt.EnableHTTPCache.IsSet)
-	}
-}
-
-func TestParse_HTTPCacheEnvVar(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Setenv("SFG_HTTP_CACHE", "false")
-	opt := Parse()
-	if opt.EnableHTTPCache.Bool != false {
-		t.Fatalf("expected http-cache false from env, got %v", opt.EnableHTTPCache.Bool)
-	}
-}
-
-func TestParse_HTTPCacheFlag(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Args = []string{"cmd", "-http-cache=false"}
-	opt := Parse()
-	if opt.EnableHTTPCache.Bool != false {
-		t.Fatalf("expected http-cache false from flag, got %v", opt.EnableHTTPCache.Bool)
-	}
-}
-
-func TestParse_CachePreloadFlag(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Args = []string{"cmd", "-cache-preload=true"}
-	opt := Parse()
-	if !opt.EnableCachePreload.IsSet {
-		t.Fatalf("expected EnableCachePreload.IsSet=true when flag provided")
-	}
-	if !opt.EnableCachePreload.Bool {
-		t.Fatalf("expected cache-preload true from flag, got %v", opt.EnableCachePreload.Bool)
-	}
-}
-
-func TestParse_CachePreloadEnvVar(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Setenv("SFG_CACHE_PRELOAD", "false")
-	opt := Parse()
-	if !opt.EnableCachePreload.IsSet {
-		t.Fatalf("expected EnableCachePreload.IsSet=true when env var set")
-	}
-	if opt.EnableCachePreload.Bool {
-		t.Fatalf("expected cache-preload false from env, got %v", opt.EnableCachePreload.Bool)
-	}
-}
-
-func TestParse_CacheBatchLoadFlag(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Args = []string{"cmd", "-cache-batch-load"}
-	opt := Parse()
-	if !opt.CacheBatchLoad.IsSet {
-		t.Fatalf("expected CacheBatchLoad.IsSet=true when flag provided")
-	}
-	if !opt.CacheBatchLoad.Bool {
-		t.Fatalf("expected cache-batch-load true from flag, got %v", opt.CacheBatchLoad.Bool)
-	}
-}
-
-func TestParse_LogLevelFlag(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Args = []string{"cmd", "-log-level=warn"}
-	opt := Parse()
-	if !opt.LogLevel.IsSet {
-		t.Fatal("expected LogLevel.IsSet=true")
-	}
-	if opt.LogLevel.String != "warn" {
-		t.Fatalf("expected log level warn, got %q", opt.LogLevel.String)
-	}
-}
-
-func TestParse_LogLevelEnvVar(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Setenv("SFG_LOG_LEVEL", "error")
-	opt := Parse()
-	if !opt.LogLevel.IsSet {
-		t.Fatal("expected LogLevel.IsSet=true from env")
-	}
-	if opt.LogLevel.String != "error" {
-		t.Fatalf("expected log level error, got %q", opt.LogLevel.String)
-	}
-}
-
-func TestParse_LogLevel_CLIOverridesEnv(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	t.Setenv("SFG_LOG_LEVEL", "debug")
-	os.Args = []string{"cmd", "-log-level=info"}
-	opt := Parse()
-	if opt.LogLevel.String != "info" {
-		t.Fatalf("expected log level info from CLI, got %q", opt.LogLevel.String)
-	}
-}
-
 func TestParse_LogLevel_InvalidExits(t *testing.T) {
 	resetEnv()
 	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
 	os.Args = []string{"cmd", "-log-level=verbose"}
 
 	oldExit := getUsageExit()
@@ -193,8 +75,8 @@ func TestParse_LogLevel_InvalidExits(t *testing.T) {
 func TestParse_LogLevel_InvalidEnvExits(t *testing.T) {
 	resetEnv()
 	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Setenv("SFG_LOG_LEVEL", "verbose")
+	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+	t.Setenv("SFG_LOG_LEVEL", "verbose")
 
 	oldExit := getUsageExit()
 	defer func() { setUsageExit(oldExit) }()
@@ -220,7 +102,7 @@ func TestParse_LogLevel_InvalidEnvExits(t *testing.T) {
 func TestParse_HelpFlagExitsZero(t *testing.T) {
 	resetEnv()
 	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
 	os.Args = []string{"tmp/main", "-h"}
 
 	oldOsExit := getOsExit()
@@ -254,7 +136,7 @@ func TestParse_HelpFlagExitsZero(t *testing.T) {
 func TestParse_HelpLongFlagExitsZero(t *testing.T) {
 	resetEnv()
 	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
 	os.Args = []string{"tmp/main", "-help"}
 
 	oldOsExit := getOsExit()
@@ -299,28 +181,6 @@ func captureStderr(t *testing.T, fn func()) string {
 	_, _ = io.Copy(&buf, r)
 	_ = r.Close()
 	return buf.String()
-}
-
-func TestParse_UnlockAccountFlag(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	// UnlockAccount flag should work without SessionSecret (it's a database operation)
-	os.Args = []string{"cmd", "-unlock-account=testuser"}
-	opt := Parse()
-	if opt.UnlockAccount.String != "testuser" {
-		t.Fatalf("expected UnlockAccount 'testuser' from flag, got %q", opt.UnlockAccount.String)
-	}
-}
-
-func TestParse_UnlockAccountFlag_Empty(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Args = []string{"cmd"}
-	opt := Parse()
-	if opt.UnlockAccount.String != "" {
-		t.Fatalf("expected UnlockAccount empty string by default, got %q", opt.UnlockAccount.String)
-	}
 }
 
 // Phase 1.1: getExecutableDir tests
@@ -394,19 +254,6 @@ func TestFindConfigFiles_None(t *testing.T) {
 	}
 }
 
-func TestFindConfigFiles_ReturnsSlice(t *testing.T) {
-	t.Parallel()
-
-	// This test verifies the logic returns a slice of paths
-	files, err := FindConfigFiles()
-	if err != nil {
-		t.Fatalf("FindConfigFiles failed: %v", err)
-	}
-	if files == nil {
-		t.Error("FindConfigFiles returned nil")
-	}
-}
-
 // Phase 3.1: validateOpt tests
 func TestValidateOpt_ValidPort(t *testing.T) {
 	t.Parallel()
@@ -448,7 +295,7 @@ func TestValidateOpt_InvalidPort_TooLow(t *testing.T) {
 func TestParse_IncrementETag(t *testing.T) {
 	resetEnv()
 	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+	t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
 
 	tests := []struct {
 		name     string
@@ -561,7 +408,7 @@ func TestValidateOpt_WeakSessionSecret_Exact32(t *testing.T) {
 func TestParse_SessionSecret_WeakSecretTriggersError(t *testing.T) {
 	resetEnv()
 	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", "short")
+	t.Setenv("SEPG_SESSION_SECRET", "short")
 
 	oldExit := getUsageExit()
 	defer setUsageExit(oldExit)
@@ -673,36 +520,6 @@ func TestApplyCLIFlags_DefaultsWhenNoArgs(t *testing.T) {
 	}
 }
 
-// Phase 4: Parse integration tests
-func TestParse_Precedence_CLIOverridesEnv(t *testing.T) {
-	resetEnv()
-	resetFlags()
-
-	// Env variable
-	t.Setenv("SEPG_SESSION_SECRET", "test-secret-precedence-with-at-least-32-bytes")
-	t.Setenv("SFG_PORT", "8084")
-
-	// CLI override
-	os.Args = []string{"prog", "-port", "8085"}
-
-	opt := Parse()
-
-	if opt.Port.Int != 8085 {
-		t.Fatalf("expected port 8085 from CLI > env, got %d", opt.Port.Int)
-	}
-}
-
-// SessionSecret tests
-func TestParse_SessionSecret_FromEnv(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", "my-secret-key-with-at-least-32-bytes-long!")
-	opt := Parse()
-	if opt.SessionSecret.String != "my-secret-key-with-at-least-32-bytes-long!" {
-		t.Fatalf("expected session secret %q, got %q", "my-secret-key-with-at-least-32-bytes-long!", opt.SessionSecret.String)
-	}
-}
-
 func TestParse_SessionSecret_MissingTriggersError(t *testing.T) {
 	resetEnv()
 	resetFlags()
@@ -756,102 +573,6 @@ func TestParseBoolEnv_VariousInputs(t *testing.T) {
 				t.Errorf("parseBoolEnv(%q) = %v, want %v", tt.input, result, tt.expected)
 			}
 		})
-	}
-}
-
-// TestGetExecutableDir_ReturnsValidPath verifies getExecutableDir returns valid path
-func TestGetExecutableDir_ReturnsValidPath(t *testing.T) {
-	dir, err := getExecutableDir()
-	if err != nil {
-		t.Fatalf("getExecutableDir() should not fail: %v", err)
-	}
-	if dir == "" {
-		t.Fatal("getExecutableDir() returned empty string")
-	}
-}
-
-// TestParse_SessionSecureEnvVar verifies SEPG_SESSION_SECURE environment variable is parsed
-func TestParse_SessionSecureEnvVar(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Setenv("SEPG_SESSION_SECURE", "false")
-
-	opt := Parse()
-
-	if !opt.SessionSecure.IsSet {
-		t.Error("expected SessionSecure.IsSet=true when SEPG_SESSION_SECURE is set")
-	}
-	if opt.SessionSecure.Bool != false {
-		t.Errorf("expected SessionSecure.Bool=false, got %v", opt.SessionSecure.Bool)
-	}
-}
-
-// TestParse_SessionHttpOnlyEnvVar verifies SEPG_SESSION_HTTPONLY environment variable is parsed
-func TestParse_SessionHttpOnlyEnvVar(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Setenv("SEPG_SESSION_HTTPONLY", "false")
-
-	opt := Parse()
-
-	if !opt.SessionHttpOnly.IsSet {
-		t.Error("expected SessionHttpOnly.IsSet=true when SEPG_SESSION_HTTPONLY is set")
-	}
-	if opt.SessionHttpOnly.Bool != false {
-		t.Errorf("expected SessionHttpOnly.Bool=false, got %v", opt.SessionHttpOnly.Bool)
-	}
-}
-
-// TestParse_SessionMaxAgeEnvVar verifies SEPG_SESSION_MAX_AGE environment variable is parsed
-func TestParse_SessionMaxAgeEnvVar(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Setenv("SEPG_SESSION_MAX_AGE", "3600")
-
-	opt := Parse()
-
-	if !opt.SessionMaxAge.IsSet {
-		t.Error("expected SessionMaxAge.IsSet=true when SEPG_SESSION_MAX_AGE is set")
-	}
-	if opt.SessionMaxAge.Int != 3600 {
-		t.Errorf("expected SessionMaxAge.Int=3600, got %d", opt.SessionMaxAge.Int)
-	}
-}
-
-// TestParse_LoginRateLimitPerIPEnvVar verifies SEPG_LOGIN_RATE_LIMIT_PER_IP environment variable is parsed
-func TestParse_LoginRateLimitPerIPEnvVar(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Setenv("SEPG_LOGIN_RATE_LIMIT_PER_IP", "5")
-
-	opt := Parse()
-
-	if !opt.LoginRateLimitPerIP.IsSet {
-		t.Error("expected LoginRateLimitPerIP.IsSet=true when SEPG_LOGIN_RATE_LIMIT_PER_IP is set")
-	}
-	if opt.LoginRateLimitPerIP.Int != 5 {
-		t.Errorf("expected LoginRateLimitPerIP.Int=5, got %d", opt.LoginRateLimitPerIP.Int)
-	}
-}
-
-// TestParse_SessionSameSiteEnvVar verifies SEPG_SESSION_SAMESITE environment variable is parsed
-func TestParse_SessionSameSiteEnvVar(t *testing.T) {
-	resetEnv()
-	resetFlags()
-	os.Setenv("SEPG_SESSION_SECRET", validTestSecret)
-	os.Setenv("SEPG_SESSION_SAMESITE", "Strict")
-
-	opt := Parse()
-
-	if !opt.SessionSameSite.IsSet {
-		t.Error("expected SessionSameSite.IsSet=true when SEPG_SESSION_SAMESITE is set")
-	}
-	if opt.SessionSameSite.String != "Strict" {
-		t.Errorf("expected SessionSameSite.String=Strict, got %s", opt.SessionSameSite.String)
 	}
 }
 
@@ -1027,5 +748,52 @@ func TestApplyEnvVars_RestoreLastKnownGood(t *testing.T) {
 	}
 	if !opt.RestoreLastKnownGood.Bool {
 		t.Errorf("expected RestoreLastKnownGood.Bool=true, got %v", opt.RestoreLastKnownGood.Bool)
+	}
+}
+
+// TestParse_Setting checks each setting read from its environment variable or
+// flag: its value, and whether it is marked as set.
+func TestParse_Setting(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		args    []string
+		get     func(Opt) (value any, isSet bool)
+		want    any
+		wantSet bool
+	}{
+		{"http-cache unset", nil, nil, func(o Opt) (any, bool) { return o.EnableHTTPCache.Bool, o.EnableHTTPCache.IsSet }, false, false},
+		{"http-cache env", map[string]string{"SFG_HTTP_CACHE": "false"}, nil, func(o Opt) (any, bool) { return o.EnableHTTPCache.Bool, o.EnableHTTPCache.IsSet }, false, true},
+		{"http-cache flag", nil, []string{"-http-cache=false"}, func(o Opt) (any, bool) { return o.EnableHTTPCache.Bool, o.EnableHTTPCache.IsSet }, false, true},
+		{"cache-preload env", map[string]string{"SFG_CACHE_PRELOAD": "false"}, nil, func(o Opt) (any, bool) { return o.EnableCachePreload.Bool, o.EnableCachePreload.IsSet }, false, true},
+		{"cache-preload flag", nil, []string{"-cache-preload=true"}, func(o Opt) (any, bool) { return o.EnableCachePreload.Bool, o.EnableCachePreload.IsSet }, true, true},
+		{"cache-batch-load flag", nil, []string{"-cache-batch-load"}, func(o Opt) (any, bool) { return o.CacheBatchLoad.Bool, o.CacheBatchLoad.IsSet }, true, true},
+		{"log-level env", map[string]string{"SFG_LOG_LEVEL": "error"}, nil, func(o Opt) (any, bool) { return o.LogLevel.String, o.LogLevel.IsSet }, "error", true},
+		{"log-level flag", nil, []string{"-log-level=warn"}, func(o Opt) (any, bool) { return o.LogLevel.String, o.LogLevel.IsSet }, "warn", true},
+		{"log-level flag overrides env", map[string]string{"SFG_LOG_LEVEL": "debug"}, []string{"-log-level=info"}, func(o Opt) (any, bool) { return o.LogLevel.String, o.LogLevel.IsSet }, "info", true},
+		{"unlock-account unset", nil, nil, func(o Opt) (any, bool) { return o.UnlockAccount.String, o.UnlockAccount.IsSet }, "", false},
+		{"unlock-account flag", nil, []string{"-unlock-account=testuser"}, func(o Opt) (any, bool) { return o.UnlockAccount.String, o.UnlockAccount.IsSet }, "testuser", true},
+		{"session secret env", map[string]string{"SEPG_SESSION_SECRET": "my-secret-key-with-at-least-32-bytes-long!"}, nil, func(o Opt) (any, bool) { return o.SessionSecret.String, o.SessionSecret.IsSet }, "my-secret-key-with-at-least-32-bytes-long!", true},
+		{"session secure env", map[string]string{"SEPG_SESSION_SECURE": "false"}, nil, func(o Opt) (any, bool) { return o.SessionSecure.Bool, o.SessionSecure.IsSet }, false, true},
+		{"session httponly env", map[string]string{"SEPG_SESSION_HTTPONLY": "false"}, nil, func(o Opt) (any, bool) { return o.SessionHttpOnly.Bool, o.SessionHttpOnly.IsSet }, false, true},
+		{"session max age env", map[string]string{"SEPG_SESSION_MAX_AGE": "3600"}, nil, func(o Opt) (any, bool) { return o.SessionMaxAge.Int, o.SessionMaxAge.IsSet }, 3600, true},
+		{"session samesite env", map[string]string{"SEPG_SESSION_SAMESITE": "Strict"}, nil, func(o Opt) (any, bool) { return o.SessionSameSite.String, o.SessionSameSite.IsSet }, "Strict", true},
+		{"login rate limit env", map[string]string{"SEPG_LOGIN_RATE_LIMIT_PER_IP": "5"}, nil, func(o Opt) (any, bool) { return o.LoginRateLimitPerIP.Int, o.LoginRateLimitPerIP.IsSet }, 5, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetEnv()
+			t.Setenv("SEPG_SESSION_SECRET", validTestSecret)
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			os.Args = append([]string{"cmd"}, tt.args...)
+			t.Cleanup(resetFlags)
+
+			got, gotSet := tt.get(Parse())
+			if got != tt.want || gotSet != tt.wantSet {
+				t.Errorf("value, set = %v, %v; want %v, %v", got, gotSet, tt.want, tt.wantSet)
+			}
+		})
 	}
 }

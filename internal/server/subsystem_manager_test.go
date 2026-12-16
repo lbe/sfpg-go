@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -53,13 +54,18 @@ func (f *recordingFileProcessor) ProcessedPaths() []string {
 type recordingPreloadManager struct {
 	mu            sync.Mutex
 	shutdownCalls int
+	enabledCalls  []bool
 	events        *[]string
 }
 
 func (p *recordingPreloadManager) Configure(cfg cachepreload.PreloadConfig) {}
 func (p *recordingPreloadManager) IsEnabled() bool                          { return false }
-func (p *recordingPreloadManager) SetEnabled(enabled bool)                  {}
-func (p *recordingPreloadManager) GetScheduler() *scheduler.Scheduler       { return nil }
+func (p *recordingPreloadManager) SetEnabled(enabled bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.enabledCalls = append(p.enabledCalls, enabled)
+}
+func (p *recordingPreloadManager) GetScheduler() *scheduler.Scheduler { return nil }
 func (p *recordingPreloadManager) ScheduleFolderPreload(ctx context.Context, folderID int64, sessionID string) {
 }
 func (p *recordingPreloadManager) GetMetrics() cachepreload.PreloadMetricsSnapshot {
@@ -257,12 +263,18 @@ func TestSubsystemManager_SetPreloadEnabled(t *testing.T) {
 	WithPreloadManager(pm)(mgr)
 
 	startUnitSubsystemManager(t, mgr, &config.Config{EnableCachePreload: true})
+	pm.mu.Lock()
+	pm.enabledCalls = nil // only the calls below are checked
+	pm.mu.Unlock()
 
-	// SetPreloadEnabled calls SetEnabled on the preloadManager.
-	// With a mock, we just verify no panic; the recording preloadManager
-	// tracks shutdown calls, not SetEnabled calls.
 	mgr.SetPreloadEnabled(false)
 	mgr.SetPreloadEnabled(true)
+
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if want := []bool{false, true}; !slices.Equal(pm.enabledCalls, want) {
+		t.Errorf("SetEnabled calls = %v, want %v", pm.enabledCalls, want)
+	}
 }
 
 // TestSubsystemManager_SetPreloadEnabled_Nil verifies SetPreloadEnabled doesn't

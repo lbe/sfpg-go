@@ -123,20 +123,6 @@ func TestMakeInternalRequestWithHXTarget_ReturnsErrorOn4xx(t *testing.T) {
 	}
 }
 
-func TestMakeInternalRequest_ContextCancellation(t *testing.T) {
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	cfg := InternalRequestConfig{
-		Handler:     handler,
-		ETagVersion: "x",
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := MakeInternalRequest(ctx, cfg, "/test")
-	_ = err
-}
-
 func TestMakeInternalRequestWithHXTarget_SetsHXHeaders(t *testing.T) {
 	var gotHX, gotTarget string
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

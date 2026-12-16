@@ -24,12 +24,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// createAppForConfigTest returns a full app for config-only lifecycle tests.
-func createAppForConfigTest(t testing.TB) *App {
-	t.Helper()
-	return CreateApp(t)
-}
-
 // --- merged from config_bootstrap_integration_test.go ---
 func TestLoadConfig_CompleteStateAfterFreshDatabase(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -545,32 +539,6 @@ func TestRestartWithModifiedDBConfig_AppliesNewValues(t *testing.T) {
 		t.Logf("RO pool MaxConnections = %d (expected to remain at startup value)",
 			app.dbRoPool.Config.MaxConnections)
 	}
-}
-
-// --- merged from server_config_test.go ---
-func TestLoadConfig_WithError(t *testing.T) {
-	app := createAppForConfigTest(t)
-	defer app.Shutdown()
-
-	// Load config multiple times
-	err1 := app.loadConfig()
-	err2 := app.loadConfig()
-
-	// Both should succeed or both should fail
-	_ = err1
-	_ = err2
-}
-
-func TestApplyConfig_MultipleApply(t *testing.T) {
-	app := createAppForConfigTest(t)
-	defer app.Shutdown()
-
-	// Apply config multiple times
-	app.ApplyConfig()
-	app.ApplyConfig()
-	app.ApplyConfig()
-
-	// Should handle multiple applications gracefully
 }
 
 // --- merged from config_last_known_good_integration_test.go ---

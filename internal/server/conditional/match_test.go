@@ -1,7 +1,6 @@
 package conditional
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -102,46 +101,6 @@ func TestMatchesETag(t *testing.T) {
 	}
 }
 
-func TestMatchesETag_ExactMatch(t *testing.T) {
-	etag := `"abc123"`
-	ifNoneMatch := `"abc123"`
-	if !MatchesETag(ifNoneMatch, etag) {
-		t.Error("Expected exact match to return true")
-	}
-}
-
-func TestMatchesETag_NoMatch(t *testing.T) {
-	etag := `"abc123"`
-	ifNoneMatch := `"xyz789"`
-	if MatchesETag(ifNoneMatch, etag) {
-		t.Error("Expected no match to return false")
-	}
-}
-
-func TestMatchesETag_Wildcard(t *testing.T) {
-	etag := `"abc123"`
-	ifNoneMatch := `*`
-	if !MatchesETag(ifNoneMatch, etag) {
-		t.Error("Expected wildcard to match any ETag")
-	}
-}
-
-func TestMatchesETag_MultipleValues(t *testing.T) {
-	etag := `"abc123"`
-	ifNoneMatch := `"xyz789", "abc123", "def456"`
-	if !MatchesETag(ifNoneMatch, etag) {
-		t.Error("Expected match in list to return true")
-	}
-}
-
-func TestMatchesETag_WeakMatch(t *testing.T) {
-	etag := `W/"abc123"`
-	ifNoneMatch := `"abc123"`
-	if !MatchesETag(ifNoneMatch, etag) {
-		t.Error("Expected weak ETag to match strong validator")
-	}
-}
-
 func TestMatchesETag_EdgeCases(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -219,24 +178,8 @@ func TestMatchesETag_ComplexHeader(t *testing.T) {
 	}
 }
 
-func TestMatchesETag_PriorityOrder(t *testing.T) {
-	// Test that first match wins
-	ifNoneMatch := `"first", "second", "third"`
-
-	if !MatchesETag(ifNoneMatch, `"first"`) {
-		t.Error("Expected first to match")
-	}
-	if !MatchesETag(ifNoneMatch, `"second"`) {
-		t.Error("Expected second to match")
-	}
-	if !MatchesETag(ifNoneMatch, `"third"`) {
-		t.Error("Expected third to match")
-	}
-}
-
-// TestMatchesETag_AllowOrigin verifies ETag matching works correctly
-// in scenarios involving cross-origin requests where headers may have
-// additional whitespace or formatting.
+// TestMatchesETag_WhitespaceVariants verifies that whitespace around list
+// separators is ignored.
 func TestMatchesETag_WhitespaceVariants(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -252,15 +195,15 @@ func TestMatchesETag_WhitespaceVariants(t *testing.T) {
 		},
 		{
 			name:        "tabs around comma",
-			ifNoneMatch: `"abc"\t,\t"def"`,
+			ifNoneMatch: "\"abc\"\t,\t\"def\"",
 			etag:        `"def"`,
-			want:        false, // strings.TrimSpace only handles spaces, not tabs
+			want:        true,
 		},
 		{
-			name:        "newlines around comma (unlikely but valid)",
-			ifNoneMatch: `"abc"\n,\n"def"`,
+			name:        "newlines around comma",
+			ifNoneMatch: "\"abc\"\n,\n\"def\"",
 			etag:        `"def"`,
-			want:        false, // strings.TrimSpace only handles spaces, not newlines
+			want:        true,
 		},
 		{
 			name:        "leading/trailing whitespace",
@@ -275,66 +218,6 @@ func TestMatchesETag_WhitespaceVariants(t *testing.T) {
 			got := MatchesETag(tt.ifNoneMatch, tt.etag)
 			if got != tt.want {
 				t.Errorf("MatchesETag(%q, %q) = %v, want %v", tt.ifNoneMatch, tt.etag, got, tt.want)
-			}
-		})
-	}
-}
-
-// TestMatchesETag_RealWorldScenarios tests scenarios from actual HTTP clients
-func TestMatchesETag_RealWorldScenarios(t *testing.T) {
-	t.Run("chrome conditional request", func(t *testing.T) {
-		// Chrome sends: If-None-Match: W/"abc123"
-		// Server has: W/"abc123"
-		ifNoneMatch := `W/"abc123"`
-		etag := `W/"abc123"`
-		if !MatchesETag(ifNoneMatch, etag) {
-			t.Error("Chrome conditional request should match")
-		}
-	})
-
-	t.Run("firefox conditional request", func(t *testing.T) {
-		// Firefox sends: If-None-Match: "abc123"
-		// Server has: W/"abc123"
-		ifNoneMatch := `"abc123"`
-		etag := `W/"abc123"`
-		if !MatchesETag(ifNoneMatch, etag) {
-			t.Error("Firefox conditional request should match weak ETag")
-		}
-	})
-
-	t.Run("curl conditional request", func(t *testing.T) {
-		// curl -H "If-None-Match: \"abc123\""
-		ifNoneMatch := `"abc123"`
-		etag := `"abc123"`
-		if !MatchesETag(ifNoneMatch, etag) {
-			t.Error("curl conditional request should match")
-		}
-	})
-}
-
-// TestMatchesETag_BenchmarkComparison is a simple comparison test
-// that can be used to verify the function's behavior remains consistent
-// with the previous implementation.
-func TestMatchesETag_BenchmarkComparison(t *testing.T) {
-	// This test documents expected behavior for benchmark comparisons
-	baselineCases := []struct {
-		ifNoneMatch string
-		etag        string
-		expected    bool
-	}{
-		{`"abc"`, `"abc"`, true},
-		{`"abc"`, `"def"`, false},
-		{`*`, `"anything"`, true},
-		{`"a","b","c"`, `"b"`, true},
-		{`W/"weak"`, `"weak"`, true},
-		{`"weak"`, `W/"weak"`, true},
-	}
-
-	for _, tc := range baselineCases {
-		t.Run(strings.ReplaceAll(tc.ifNoneMatch+", "+tc.etag, " ", "_"), func(t *testing.T) {
-			got := MatchesETag(tc.ifNoneMatch, tc.etag)
-			if got != tc.expected {
-				t.Errorf("MatchesETag(%q, %q) = %v, want %v", tc.ifNoneMatch, tc.etag, got, tc.expected)
 			}
 		})
 	}

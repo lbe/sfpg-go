@@ -201,103 +201,36 @@ func TestSizeLimit_SkipOversized(t *testing.T) {
 	}
 }
 
-// TestBudgetEviction_LRU verifies LRU eviction when budget exceeded.
-func TestBudgetEviction_LRU(t *testing.T) {
+// TestHTTPCacheMiddleware_StoresWhenOverTotalBudget verifies that the
+// middleware stores an entry that alone exceeds MaxTotalSize. The middleware
+// enforces only MaxEntrySize; the write batcher evicts to the total budget.
+func TestHTTPCacheMiddleware_StoresWhenOverTotalBudget(t *testing.T) {
 	db := createTestDBPoolInternal(t)
 
-	cfg := CacheConfig{
-		Enabled:      true,
-		MaxEntrySize: 10 * 1024 * 1024,
-		MaxTotalSize: 100, // Very small budget to force eviction
-		DefaultTTL:   time.Hour,
-	}
-
-	// Pre-populate cache with one entry
-	now := time.Now().Unix()
-	oldEntry := &HTTPCacheEntry{
-		Key:           NewCacheKey(CacheKeyParams{Method: "GET", Path: "/old"}),
-		Method:        "GET",
-		Path:          "/old",
-		Status:        200,
-		Body:          []byte("old content"),
-		ContentLength: sql.NullInt64{Int64: 11, Valid: true},
-		CreatedAt:     now - 100,
-	}
-	_ = StoreCacheEntry(context.Background(), db, oldEntry)
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		w.WriteHeader(200)
-		_, _ = w.Write([]byte("new content that exceeds budget"))
-	})
-	cacheMW := newHTTPCacheMiddlewareForTest(db, cfg, nil, createSyncSubmitFuncForIntegration(t, db))
-	mw := cacheMW.Middleware(handler)
-
-	req := httptest.NewRequest("GET", "/new", nil)
-	w := httptest.NewRecorder()
-	mw.ServeHTTP(w, req)
-
-	// Verify old entry was evicted (due to budget constraints)
-	oldKey := NewCacheKey(CacheKeyParams{Method: "GET", Path: "/old"})
-	evictedEntry, _ := GetCacheEntry(context.Background(), db, oldKey)
-	_ = evictedEntry // Suppress unused warning; eviction may or may not fire
-}
-
-// TestBudgetEviction_LRU_UnifiedBatcher verifies LRU eviction works when using unified batcher.
-func TestBudgetEviction_LRU_UnifiedBatcher(t *testing.T) {
-	db := createTestDBPoolInternal(t)
-
+	const body = "<html><body>new content that exceeds the total budget</body></html>"
 	cfg := CacheConfig{
 		Enabled:         true,
 		MaxEntrySize:    10 * 1024 * 1024,
-		MaxTotalSize:    100, // Very small budget to force eviction
+		MaxTotalSize:    int64(len(body)) - 1,
 		DefaultTTL:      time.Hour,
 		CacheableRoutes: []string{}, // Empty means all routes cacheable
 	}
 
-	// Pre-populate cache with an old entry (large enough to force eviction)
-	now := time.Now().Unix()
-	oldBodyStr := "<html><body>old content that is large enough to force eviction when new entry is added</body></html>"
-	oldBody := []byte(oldBodyStr)
-	oldEntry := &HTTPCacheEntry{
-		Key:           NewCacheKey(CacheKeyParams{Method: "GET", Path: "/old"}),
-		Method:        "GET",
-		Path:          "/old",
-		Status:        200,
-		Body:          oldBody,
-		ContentLength: sql.NullInt64{Int64: int64(len(oldBody)), Valid: true},
-		CreatedAt:     now - 100,
-	}
-	if err := StoreCacheEntry(context.Background(), db, oldEntry); err != nil {
-		t.Fatalf("failed to store old entry: %v", err)
-	}
-
-	// Verify old entry exists
-	oldKey := NewCacheKey(CacheKeyParams{Method: "GET", Path: "/old"})
-	entry, err := GetCacheEntry(context.Background(), db, oldKey)
-	if err != nil || entry == nil {
-		t.Fatal("old entry should exist before test")
-	}
-
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		w.WriteHeader(200)
-		// Write 50 bytes to exceed budget (80 old + 50 new = 130 > 100)
-		_, _ = w.Write([]byte("<html><body>new content that exceeds budget and is long enough</body></html>"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
 	})
+	mw := newHTTPCacheMiddlewareForTest(db, cfg, nil, createSyncSubmitFuncForIntegration(t, db)).Middleware(handler)
+	mw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/new", nil))
 
-	cacheMW := newHTTPCacheMiddlewareForTest(db, cfg, nil, createSyncSubmitFuncForIntegration(t, db))
-	mw := cacheMW.Middleware(handler)
-
-	req := httptest.NewRequest("GET", "/new", nil)
-	w := httptest.NewRecorder()
-	mw.ServeHTTP(w, req)
-
-	// Verify new entry was stored (key includes variant like middleware creates)
-	newKey := NewCacheKey(CacheKeyParams{Method: "GET", Path: "/new", Variant: "full"})
-	newEntry, err := GetCacheEntry(context.Background(), db, newKey)
-	if err != nil || newEntry == nil {
-		t.Errorf("new entry should be stored after eviction: err=%v", err)
+	key := NewCacheKey(CacheKeyParams{Method: http.MethodGet, Path: "/new", Variant: "full"})
+	entry, err := GetCacheEntry(context.Background(), db, key)
+	if err != nil || entry == nil {
+		t.Fatalf("entry over the total budget was not stored: %v", err)
+	}
+	if string(entry.Body) != body {
+		t.Errorf("stored body = %q, want %q", entry.Body, body)
 	}
 }
 

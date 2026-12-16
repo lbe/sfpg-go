@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 
 	"github.com/lbe/sfpg-go/internal/server/cachepreload"
 	"github.com/lbe/sfpg-go/internal/server/ui"
@@ -13,10 +12,8 @@ import (
 // GalleryByID handles GET /gallery/{id}, returning the gallery view HTML with ETag caching.
 // ConditionalMiddleware generates 304 Not Modified on ETag match.
 func (h *GalleryHandlers) GalleryByID(w http.ResponseWriter, r *http.Request) {
-	idStr := r.PathValue("id")
-	folderID, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil {
-		h.ServerError(w, r, fmt.Errorf("invalid folder id: %s", idStr))
+	folderID, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 

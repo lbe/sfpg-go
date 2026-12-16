@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -91,63 +92,6 @@ func TestGetRouter_ConditionalMiddlewareWired(t *testing.T) {
 	}
 }
 
-func TestGetRouter_HTTPCacheMiddlewareWired(t *testing.T) {
-	opt := getopt.Opt{
-		EnableHTTPCache: getopt.OptBool{Bool: true, IsSet: true},
-	}
-	app, router := createAppWithRouter(t, WithGetoptOpt(opt))
-	defer app.Shutdown()
-
-	req := httptest.NewRequest(http.MethodGet, "/gallery/1", nil)
-	cookie := MakeAuthCookie(t, app)
-	req.AddCookie(cookie)
-
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("Expected 200 OK, got: %d", w.Code)
-	}
-}
-
-func TestGetRouter_HTTPCacheMiddlewareNotWired(t *testing.T) {
-	opt := getopt.Opt{
-		EnableHTTPCache: getopt.OptBool{Bool: false, IsSet: true},
-	}
-	app, router := createAppWithRouter(t, WithGetoptOpt(opt))
-	defer app.Shutdown()
-
-	req := httptest.NewRequest(http.MethodGet, "/gallery/1", nil)
-	cookie := MakeAuthCookie(t, app)
-	req.AddCookie(cookie)
-
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("Expected 200 OK, got: %d", w.Code)
-	}
-}
-
-func TestGetRouter_MiddlewareOrdering(t *testing.T) {
-	opt := getopt.Opt{
-		EnableHTTPCache: getopt.OptBool{Bool: true, IsSet: true},
-	}
-	app, router := createAppWithRouter(t, WithGetoptOpt(opt))
-	defer app.Shutdown()
-
-	req := httptest.NewRequest(http.MethodGet, "/gallery/1", nil)
-	cookie := MakeAuthCookie(t, app)
-	req.AddCookie(cookie)
-
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("Expected 200 OK with all middleware, got: %d", w.Code)
-	}
-}
-
 // TestIntegration_GalleryCache_AnonymousDoesNotReceiveAuthBody verifies that an HTTP cache
 // HIT on /gallery/1 does not replay authenticated admin chrome to an anonymous client.
 // Gallery full-page HTML must stay auth-agnostic; admin links load only via HTMX hamburger.
@@ -202,6 +146,83 @@ func TestIntegration_GalleryCache_AnonymousDoesNotReceiveAuthBody(t *testing.T) 
 			t.Errorf("anonymous cached gallery must not contain admin link %q", href)
 		}
 	}
+}
+
+// TestIntegration_SecurityHeaders_OnShortCircuitedResponses verifies that the
+// baseline security headers are present when the HTTP cache or cross-origin
+// protection answers a request before it reaches the route mux.
+func TestIntegration_SecurityHeaders_OnShortCircuitedResponses(t *testing.T) {
+	opt := getopt.Opt{}
+	opt.SessionSecret = getopt.OptString{String: "security-headers-cache-hit-test-secret-32b", IsSet: true}
+	opt.EnableHTTPCache = getopt.OptBool{Bool: true, IsSet: true}
+	app := CreateApp(t, WithGetoptOpt(opt))
+	defer app.Shutdown()
+
+	app.ConfigManager.ConfigMu.Lock()
+	if app.ConfigManager.Config == nil {
+		app.ConfigManager.Config = config.DefaultConfig()
+	}
+	app.ConfigManager.Config.EnableHTTPCache = true
+	app.ConfigManager.ConfigMu.Unlock()
+	app.StartWriteBatcher(app.RuntimeManager.ctx, true, config.DefaultDQueMaxDiskBytes)
+	app.initializeHTTPCache()
+	if app.cacheMW == nil {
+		t.Fatal("expected cacheMW to be initialized")
+	}
+	router := app.getRouter()
+
+	assertHeaders := func(t *testing.T, w *httptest.ResponseRecorder) {
+		t.Helper()
+		if got := w.Header().Values("X-Content-Type-Options"); !slices.Equal(got, []string{"nosniff"}) {
+			t.Errorf("X-Content-Type-Options = %q, want exactly one %q", got, "nosniff")
+		}
+		if got := w.Header().Values("Content-Security-Policy"); !slices.Equal(got, []string{"frame-ancestors 'none'"}) {
+			t.Errorf("Content-Security-Policy = %q, want exactly one %q", got, "frame-ancestors 'none'")
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/gallery/1", nil)
+	miss := httptest.NewRecorder()
+	router.ServeHTTP(miss, req.Clone(req.Context()))
+	if got := miss.Header().Get("X-Cache"); miss.Code != http.StatusOK || got != "MISS" {
+		t.Fatalf("first request: status %d, X-Cache %q, want 200 MISS", miss.Code, got)
+	}
+	hit := waitForCacheStatus(t, router, req, "HIT")
+
+	t.Run("cache miss", func(t *testing.T) { assertHeaders(t, miss) })
+
+	t.Run("cache hit", func(t *testing.T) {
+		if hit.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", hit.Code)
+		}
+		assertHeaders(t, hit)
+	})
+
+	t.Run("cache hit not modified", func(t *testing.T) {
+		etag := hit.Header().Get("ETag")
+		if etag == "" {
+			t.Fatal("cached response has no ETag")
+		}
+		conditional := req.Clone(req.Context())
+		conditional.Header.Set("If-None-Match", etag)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, conditional)
+		if got := w.Header().Get("X-Cache"); w.Code != http.StatusNotModified || got != "HIT" {
+			t.Fatalf("status %d, X-Cache %q, want 304 HIT", w.Code, got)
+		}
+		assertHeaders(t, w)
+	})
+
+	t.Run("cross-origin rejection", func(t *testing.T) {
+		post := httptest.NewRequest(http.MethodPost, "/login", nil)
+		post.Header.Set("Sec-Fetch-Site", "cross-site")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, post)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", w.Code)
+		}
+		assertHeaders(t, w)
+	})
 }
 
 func integrationTestHasAnchorHref(n *html.Node, href string) bool {
@@ -882,6 +903,10 @@ func TestETagIncrement_InvalidatesHTTPCache(t *testing.T) {
 	if err != nil || stored == nil {
 		t.Fatalf("expected cache entry to exist before increment, err=%v", err)
 	}
+	before, err := app.ConfigManager.ConfigService.Load(ctx)
+	if err != nil {
+		t.Fatalf("load config before increment: %v", err)
+	}
 
 	// Call ConfigIncrementETag via handler (simulates user clicking "Increment ETag")
 	h := app.HandlerManager.configETagHandler
@@ -898,6 +923,15 @@ func TestETagIncrement_InvalidatesHTTPCache(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("ConfigIncrementETag status = %d, want 200, body: %s", w.Code, w.Body.String())
+	}
+
+	// Verify the new ETag was saved
+	after, err := app.ConfigManager.ConfigService.Load(ctx)
+	if err != nil {
+		t.Fatalf("load config after increment: %v", err)
+	}
+	if want := config.IncrementETagVersion(before.ETagVersion); after.ETagVersion != want {
+		t.Errorf("saved ETag = %q, want %q", after.ETagVersion, want)
 	}
 
 	// Verify cache was cleared (GetCacheEntry returns nil, sql.ErrNoRows when not found)
@@ -1168,61 +1202,6 @@ func TestIntegration_CacheKeyFormat_CurrentVersionPreservesCache(t *testing.T) {
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("GetCacheEntry after hook: %v", err)
-	}
-}
-
-func TestETagIncrementIntegration(t *testing.T) {
-	app, ctx := createAppWithContext(t)
-	defer app.Shutdown()
-
-	// Pre-populate cache with an entry (simulating a cached response)
-	now := time.Now().Unix()
-	entry := &cachelite.HTTPCacheEntry{
-		Key:       cachelite.NewCacheKey(cachelite.CacheKeyParams{Method: "GET", Path: "/gallery/1", Variant: "full"}),
-		Method:    "GET",
-		Path:      "/gallery/1",
-		Status:    200,
-		Body:      []byte("<html><body>cached content before etag increment</body></html>"),
-		CreatedAt: now,
-	}
-	if err := cachelite.StoreCacheEntry(ctx, app.dbRwPool, entry); err != nil {
-		t.Fatalf("StoreCacheEntry: %v", err)
-	}
-
-	// Verify cache entry exists
-	countBefore, err := cachelite.CountCacheEntries(ctx, app.dbRwPool)
-	if err != nil {
-		t.Fatalf("failed to count cache entries: %v", err)
-	}
-	if countBefore == 0 {
-		t.Error("expected cache entry to be created")
-	}
-
-	// Increment ETag
-	newETag, err := app.IncrementETag()
-	if err != nil {
-		t.Fatalf("IncrementETag failed: %v", err)
-	}
-	if newETag == "" {
-		t.Error("expected non-empty ETag from IncrementETag")
-	}
-
-	// Verify cache is cleared
-	countAfter, err := cachelite.CountCacheEntries(ctx, app.dbRwPool)
-	if err != nil {
-		t.Fatalf("failed to count cache entries: %v", err)
-	}
-	if countAfter != 0 {
-		t.Errorf("expected cache to be cleared, got %d entries", countAfter)
-	}
-
-	// Verify new ETag is stored in config
-	cfg, err := app.ConfigManager.ConfigService.Load(ctx)
-	if err != nil {
-		t.Fatalf("failed to load config: %v", err)
-	}
-	if cfg.ETagVersion != newETag {
-		t.Errorf("expected ETag version %s in config, got %s", newETag, cfg.ETagVersion)
 	}
 }
 

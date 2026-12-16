@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/lbe/sfpg-go/internal/dbconnpool"
@@ -96,6 +97,17 @@ func (h *GalleryHandlers) getQueries() (interfaces.HandlerQueries, *dbconnpool.C
 	}
 	qh := h.galleryOps.GetHandlerQueries(cpcRo)
 	return qh, cpcRo, func() { h.DBRoPool.Put(cpcRo) }, nil
+}
+
+// pathID returns the request's "id" path value. An ID that does not parse
+// names no item, so pathID writes 404 Not Found and returns false.
+func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return 0, false
+	}
+	return id, true
 }
 
 // handleDBError translates sql.ErrNoRows into 404 Not Found and other errors

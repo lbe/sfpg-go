@@ -334,9 +334,11 @@ func TestLeanFileQueries(t *testing.T) {
 	t.Run("GetGalleryFileThumbRowsByFolderID_returns_ordered_slice", func(t *testing.T) {
 		// Setup: create files b.jpg then a.jpg (reverse alphabetical) to
 		// verify the query sorts by filename.
-		bPathID, _ := q.UpsertFilePathReturningID(ctx, "/lean_test/b.jpg")
-		// b.jpg already exists from earlier setup; just ensure both exist.
-		aPathID, _ := q.UpsertFilePathReturningID(ctx, "/lean_test/a_order.jpg")
+		// b.jpg already exists from earlier setup.
+		aPathID, err := q.UpsertFilePathReturningID(ctx, "/lean_test/a_order.jpg")
+		if err != nil {
+			t.Fatalf("UpsertFilePathReturningID a_order.jpg failed: %v", err)
+		}
 		aFile, err := q.UpsertFileReturningFile(ctx, UpsertFileReturningFileParams{
 			FolderID:  sql.NullInt64{Int64: folder.ID, Valid: true},
 			PathID:    aPathID,
@@ -364,8 +366,9 @@ func TestLeanFileQueries(t *testing.T) {
 		if rows[0].ID != fileA.ID {
 			t.Errorf("expected first file ID %d, got %d", fileA.ID, rows[0].ID)
 		}
-		_ = aFile
-		_ = bPathID
+		if rows[1].ID != aFile.ID {
+			t.Errorf("expected second file ID %d (a_order.jpg), got %d (%s)", aFile.ID, rows[1].ID, rows[1].Filename)
+		}
 	})
 	t.Run("GetGalleryFileThumbRowsByFolderID_empty", func(t *testing.T) {
 		// Create an empty folder

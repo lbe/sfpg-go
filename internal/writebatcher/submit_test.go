@@ -580,10 +580,6 @@ func TestBatchSliceReuse(t *testing.T) {
 	}
 }
 
-// TestClose_DrainsDQue verifies that Close drains all items from both the
-// channel and the dque overflow queue before returning. It forces overflow
-// by blocking the worker, then calls Close and checks that every submitted
-
 // TestClose_WithOverflowInFlight verifies that concurrent Submits during Close
 // do not lose items. It runs a goroutine that submits while Close is in
 // progress and checks that the total flushed count matches the total

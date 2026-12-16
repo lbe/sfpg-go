@@ -43,20 +43,4 @@ func TestRenderPage_EdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("gallery partial error path", func(t *testing.T) {
-		// Test error handling in partial gallery rendering
-		// Using invalid data that will cause template execution to fail
-		var buf bytes.Buffer
-		err := RenderPage(&buf, "gallery", nil, true)
-		// The function should handle errors gracefully
-		t.Logf("Gallery partial with nil data: err=%v", err)
-	})
-
-	t.Run("dashboard partial error path", func(t *testing.T) {
-		// Test error handling in partial dashboard rendering
-		var buf bytes.Buffer
-		err := RenderPage(&buf, "dashboard", nil, true)
-		// The function should handle errors gracefully
-		t.Logf("Dashboard partial with nil data: err=%v", err)
-	})
 }

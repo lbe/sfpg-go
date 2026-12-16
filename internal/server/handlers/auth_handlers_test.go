@@ -145,23 +145,6 @@ func (m *mockSessionManagerWithError) SetAuthenticated(w http.ResponseWriter, r 
 
 // --- Test cases ---
 
-func TestNewAuthHandlers(t *testing.T) {
-	cs := &fakeCredentialStore{}
-	sm := &mockSessionManagerAuth{}
-
-	h := NewAuthHandlers(auth.NewService(cs), sm)
-
-	if h == nil {
-		t.Fatal("NewAuthHandlers returned nil")
-	}
-	if h.AuthService == nil {
-		t.Error("AuthService not set correctly")
-	}
-	if h.SessionManager == nil {
-		t.Error("SessionManager not set correctly")
-	}
-}
-
 func TestAuthHandlers_Login_Success(t *testing.T) {
 	if err := ui.ParseTemplates(web.FS); err != nil {
 		t.Fatalf("ParseTemplates failed: %v", err)

@@ -365,128 +365,6 @@ func TestUnlockAccount_NonExistent(t *testing.T) {
 	}
 }
 
-func TestApp_ImageDirectory_FromConfig_NotHardcoded(t *testing.T) {
-	tempDir := t.TempDir()
-	customImageDir := filepath.Join(tempDir, "custom-images")
-
-	app := New(getopt.Opt{}, "x.y.z")
-
-	app.setRootDir(&tempDir)
-	app.setupBootstrapLogging()
-	defer func() {
-		if app.logger != nil {
-			_ = app.logger.Shutdown()
-		}
-	}()
-
-	app.SubsystemManager.scheduler = scheduler.NewScheduler(0)
-	go func() {
-		if err := app.SubsystemManager.scheduler.Start(app.RuntimeManager.ctx); err != nil {
-			t.Logf("scheduler error: %v", err)
-		}
-	}()
-	defer func() {
-		if app.SubsystemManager.scheduler != nil {
-			_ = app.SubsystemManager.scheduler.Shutdown()
-		}
-	}()
-
-	defaultImagesDir := filepath.Join(tempDir, "Images")
-	if _, err := os.Stat(defaultImagesDir); !os.IsNotExist(err) {
-		t.Errorf("setDBDirectory should not create Images directory, but it exists at %q", defaultImagesDir)
-	}
-
-	app.setDB()
-	defer func() {
-		if app.dbRoPool != nil {
-			_ = app.dbRoPool.Close()
-		}
-		if app.dbRwPool != nil {
-			_ = app.dbRwPool.Close()
-		}
-	}()
-
-	app.setConfigDefaults()
-
-	if err := app.loadConfig(); err != nil {
-		t.Fatalf("loadConfig failed: %v", err)
-	}
-
-	app.ConfigManager.ConfigMu.Lock()
-	app.ConfigManager.Config.ImageDirectory = customImageDir
-	app.ConfigManager.ConfigMu.Unlock()
-
-	app.ApplyConfig()
-
-	if app.imagesDir != customImageDir {
-		t.Errorf("expected imagesDir to be %q from config, got %q", customImageDir, app.imagesDir)
-	}
-	if _, err := os.Stat(customImageDir); os.IsNotExist(err) {
-		t.Errorf("setImageDirectory should have created custom image directory at %q", customImageDir)
-	}
-}
-
-func TestApp_ImageDirectory_CreatedAfterConfigLoad(t *testing.T) {
-	tempDir := t.TempDir()
-	customImageDir := filepath.Join(tempDir, "my-images")
-
-	app := New(getopt.Opt{}, "x.y.z")
-
-	app.setRootDir(&tempDir)
-	app.setupBootstrapLogging()
-	defer func() {
-		if app.logger != nil {
-			_ = app.logger.Shutdown()
-		}
-	}()
-
-	app.SubsystemManager.scheduler = scheduler.NewScheduler(0)
-	go func() {
-		if err := app.SubsystemManager.scheduler.Start(app.RuntimeManager.ctx); err != nil {
-			t.Logf("scheduler error: %v", err)
-		}
-	}()
-	defer func() {
-		if app.SubsystemManager.scheduler != nil {
-			_ = app.SubsystemManager.scheduler.Shutdown()
-		}
-	}()
-
-	if _, err := os.Stat(customImageDir); !os.IsNotExist(err) {
-		t.Fatalf("image directory should not exist before config load, but it does: %v", err)
-	}
-
-	app.setDB()
-	defer func() {
-		if app.dbRoPool != nil {
-			_ = app.dbRoPool.Close()
-		}
-		if app.dbRwPool != nil {
-			_ = app.dbRwPool.Close()
-		}
-	}()
-
-	app.setConfigDefaults()
-
-	if err := app.loadConfig(); err != nil {
-		t.Fatalf("loadConfig failed: %v", err)
-	}
-
-	app.ConfigManager.ConfigMu.Lock()
-	app.ConfigManager.Config.ImageDirectory = customImageDir
-	app.ConfigManager.ConfigMu.Unlock()
-
-	app.ApplyConfig()
-
-	if _, err := os.Stat(customImageDir); os.IsNotExist(err) {
-		t.Errorf("setImageDirectory should have created image directory at %q, but it doesn't exist", customImageDir)
-	}
-
-	if app.imagesDir != customImageDir {
-		t.Errorf("expected imagesDir to be %q, got %q", customImageDir, app.imagesDir)
-	}
-}
-
 func TestApp_ImageDirectory_CustomPath(t *testing.T) {
 	tempDir := t.TempDir()
 	customImageDir := filepath.Join(tempDir, "photos", "gallery")
@@ -529,6 +407,10 @@ func TestApp_ImageDirectory_CustomPath(t *testing.T) {
 		t.Fatalf("loadConfig failed: %v", err)
 	}
 
+	if _, err := os.Stat(customImageDir); !os.IsNotExist(err) {
+		t.Fatalf("image directory should not exist before ApplyConfig: %v", err)
+	}
+
 	app.ConfigManager.ConfigMu.Lock()
 	app.ConfigManager.Config.ImageDirectory = customImageDir
 	app.ConfigManager.ConfigMu.Unlock()
@@ -536,8 +418,8 @@ func TestApp_ImageDirectory_CustomPath(t *testing.T) {
 	app.ApplyConfig()
 
 	defaultPath := filepath.Join(tempDir, "Images")
-	if app.imagesDir == defaultPath {
-		t.Errorf("expected custom path %q, but got default path %q", customImageDir, defaultPath)
+	if _, err := os.Stat(defaultPath); !os.IsNotExist(err) {
+		t.Errorf("default image directory %q should not be created when a custom path is configured", defaultPath)
 	}
 
 	if app.imagesDir != customImageDir {
@@ -546,68 +428,6 @@ func TestApp_ImageDirectory_CustomPath(t *testing.T) {
 
 	if _, err := os.Stat(customImageDir); os.IsNotExist(err) {
 		t.Errorf("custom image directory should exist at %q, but it doesn't", customImageDir)
-	}
-
-	expectedNormalized := filepath.ToSlash(customImageDir)
-	if app.normalizedImagesDir != expectedNormalized {
-		t.Errorf("expected normalizedImagesDir to be %q, got %q", expectedNormalized, app.normalizedImagesDir)
-	}
-}
-
-func TestImageDirectoryIntegration_StartupFlow(t *testing.T) {
-	tempDir := t.TempDir()
-	customImageDir := filepath.Join(tempDir, "custom-gallery")
-
-	app := New(getopt.Opt{}, "x.y.z")
-
-	app.setRootDir(&tempDir)
-	app.setupBootstrapLogging()
-	defer func() {
-		if app.logger != nil {
-			_ = app.logger.Shutdown()
-		}
-	}()
-
-	app.SubsystemManager.scheduler = scheduler.NewScheduler(0)
-	go func() {
-		if err := app.SubsystemManager.scheduler.Start(app.RuntimeManager.ctx); err != nil {
-			t.Logf("scheduler error: %v", err)
-		}
-	}()
-	defer func() {
-		if app.SubsystemManager.scheduler != nil {
-			_ = app.SubsystemManager.scheduler.Shutdown()
-		}
-	}()
-
-	app.setDB()
-	defer func() {
-		if app.dbRoPool != nil {
-			_ = app.dbRoPool.Close()
-		}
-		if app.dbRwPool != nil {
-			_ = app.dbRwPool.Close()
-		}
-	}()
-
-	app.setConfigDefaults()
-
-	if err := app.loadConfig(); err != nil {
-		t.Fatalf("loadConfig failed: %v", err)
-	}
-
-	app.ConfigManager.ConfigMu.Lock()
-	app.ConfigManager.Config.ImageDirectory = customImageDir
-	app.ConfigManager.ConfigMu.Unlock()
-
-	app.ApplyConfig()
-
-	if app.imagesDir != customImageDir {
-		t.Errorf("expected imagesDir to be %q after startup flow, got %q", customImageDir, app.imagesDir)
-	}
-
-	if _, err := os.Stat(customImageDir); os.IsNotExist(err) {
-		t.Errorf("custom image directory should exist after startup flow, but it doesn't: %v", err)
 	}
 
 	expectedNormalized := filepath.ToSlash(customImageDir)
@@ -677,63 +497,6 @@ func TestImageDirectoryIntegration_RuntimeChange(t *testing.T) {
 
 	if app.imagesDir != newImageDir {
 		t.Errorf("expected imagesDir to be updated to %q after config change, got %q", newImageDir, app.imagesDir)
-	}
-}
-
-func TestImageDirectoryIntegration_FileDiscoveryUsesConfig(t *testing.T) {
-	tempDir := t.TempDir()
-	customImageDir := filepath.Join(tempDir, "discovery-test")
-
-	app := New(getopt.Opt{}, "x.y.z")
-
-	app.setRootDir(&tempDir)
-	app.setupBootstrapLogging()
-	defer func() {
-		if app.logger != nil {
-			_ = app.logger.Shutdown()
-		}
-	}()
-
-	app.SubsystemManager.scheduler = scheduler.NewScheduler(0)
-	go func() {
-		if err := app.SubsystemManager.scheduler.Start(app.RuntimeManager.ctx); err != nil {
-			t.Logf("scheduler error: %v", err)
-		}
-	}()
-	defer func() {
-		if app.SubsystemManager.scheduler != nil {
-			_ = app.SubsystemManager.scheduler.Shutdown()
-		}
-	}()
-
-	app.setDB()
-	defer func() {
-		if app.dbRoPool != nil {
-			_ = app.dbRoPool.Close()
-		}
-		if app.dbRwPool != nil {
-			_ = app.dbRwPool.Close()
-		}
-	}()
-
-	app.setConfigDefaults()
-
-	if err := app.loadConfig(); err != nil {
-		t.Fatalf("loadConfig failed: %v", err)
-	}
-
-	app.ConfigManager.ConfigMu.Lock()
-	app.ConfigManager.Config.ImageDirectory = customImageDir
-	app.ConfigManager.ConfigMu.Unlock()
-
-	app.ApplyConfig()
-
-	if app.imagesDir != customImageDir {
-		t.Errorf("expected imagesDir to be %q (what walkImageDir would use), got %q", customImageDir, app.imagesDir)
-	}
-
-	if _, err := os.Stat(customImageDir); os.IsNotExist(err) {
-		t.Errorf("image directory should exist for walkImageDir to use, but it doesn't: %v", err)
 	}
 }
 

@@ -214,41 +214,15 @@ sudo apt-get install -y apache2-utils # provides htpasswd
 sudo htpasswd -c /etc/nginx/sfpg-viewers.htpasswd viewer
 ```
 
-Add `auth_basic` to the `location /` block from the [login rate-limit example](#example-nginx) (login rate limiting and viewer auth can coexist):
+Add these lines to the HTTPS `server` block of the [Nginx example](#example-nginx), outside any `location`. They then cover every route, and login rate limiting continues to work:
 
 ```nginx
-server {
-    listen 443 ssl http2;
-    server_name gallery.example.com;
-
-    ssl_certificate     /etc/ssl/certs/fullchain.pem;
-    ssl_certificate_key /etc/ssl/private/privkey.pem;
-
-    # Viewer gate — required before any gallery or admin page loads
-    auth_basic           "Private gallery";
-    auth_basic_user_file /etc/nginx/sfpg-viewers.htpasswd;
-
-    location = /login {
-        limit_req zone=sfpg_login burst=5 nodelay;
-
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_http_version 1.1;
-        proxy_pass http://sfpg_backend;
-    }
-
-    location / {
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_http_version 1.1;
-        proxy_pass http://sfpg_backend;
-    }
-}
+# Viewer gate — required before any gallery or admin page loads
+auth_basic           "Private gallery";
+auth_basic_user_file /etc/nginx/sfpg-viewers.htpasswd;
 ```
 
-Reload after changes: `nginx -t && systemctl reload nginx`.
+Reload after changes: `sudo nginx -t && sudo systemctl reload nginx`.
 
 #### Example: Caddy (viewer basic auth on all routes)
 
@@ -359,59 +333,134 @@ Tracked templates [`deploy/Caddyfile`](deploy/Caddyfile) and [`deploy/Caddyfile.
 
 ### Example: Nginx
 
-Nginx includes `limit_req` in standard builds. The example below limits **`/login`** per client IP (**10 requests per minute**, with a small burst), returns **429** when exceeded, and proxies everything else unchanged.
+Complete site configuration for a host that already runs nginx and certbot. It matches [`deploy/Caddyfile`](deploy/Caddyfile) (HTTPS, HSTS, compression, `/debug/*` denied) and adds per-client-IP login rate limiting. It needs only stock nginx modules.
 
-Place `limit_req_zone` in the `http` context (e.g. `/etc/nginx/nginx.conf` inside `http { }`, or an included snippet):
+**1. Prepare the app.** In the config modal, or with the equivalent settings in `config.yaml`:
+
+- Set the listener address to `127.0.0.1` so that only nginx can reach the backend (the default is `0.0.0.0`), then restart the app.
+- Set `login_rate_limit_per_ip` to `0`; nginx limits logins instead.
+
+**2. Get the certificate.** The hostname must already resolve to this server, with port 80 reachable:
+
+```bash
+sudo certbot certonly --nginx -d gallery.example.com \
+  --deploy-hook "systemctl reload nginx"
+```
+
+`certonly` leaves your site files alone. Certbot saves the deploy hook and runs it after each renewal so that nginx loads the new certificate.
+
+**3. Create the site.** Save this as `/etc/nginx/sites-available/sfpg.conf` (Debian/Ubuntu) or `/etc/nginx/conf.d/sfpg.conf`, replacing `gallery.example.com` throughout:
 
 ```nginx
 upstream sfpg_backend {
     server 127.0.0.1:8081;
 }
 
-# Per-client-IP login rate limit (matches app default: 10/min).
-# ~10m shared zone holds on the order of 160k client IP states.
+# Login limit per client IP (matches the app default of 10 per minute).
 limit_req_zone $binary_remote_addr zone=sfpg_login:10m rate=10r/m;
-limit_req_status 429;
+
+# gzip turns "etag" into W/"etag", but the app's HTTP cache needs an exact match
+# to answer 304. Remove the W/ prefix before proxying.
+map $http_if_none_match $sfpg_if_none_match {
+    default                          $http_if_none_match;
+    '~^W/(?<sfpg_etag>"[^"]*")$'     $sfpg_etag;
+}
 
 server {
-    listen 443 ssl http2;
+    listen 80;
+    listen [::]:80;
     server_name gallery.example.com;
 
-    ssl_certificate     /etc/ssl/certs/fullchain.pem;
-    ssl_certificate_key /etc/ssl/private/privkey.pem;
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
 
-    # (Recommended) redirect HTTP->HTTPS in a separate server block on 80
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on; # nginx older than 1.25.1: delete this line and use "listen 443 ssl http2;"
+    server_name gallery.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/gallery.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/gallery.example.com/privkey.pem;
+    include             /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam         /etc/letsencrypt/ssl-dhparams.pem;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # text/html is always included; JPEG thumbnails and images are not recompressed.
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types text/css text/javascript application/javascript image/svg+xml;
+
+    # Inherited by every location below. A location that sets any proxy_set_header
+    # of its own loses all of these.
+    proxy_http_version 1.1;
+    proxy_set_header Host $host; # REQUIRED: same-origin checks compare it to Origin
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header If-None-Match $sfpg_if_none_match;
+    # Sec-Fetch-Site and Origin pass through by default; do not override them.
+
+    location /debug/ {
+        return 404;
+    }
 
     location = /login {
         limit_req zone=sfpg_login burst=5 nodelay;
-
-        proxy_set_header Host $host;                # REQUIRED: preserve host for Origin checks
-        # Sec-Fetch-Site and Origin pass through by default; do not proxy_hide_header them
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_http_version 1.1;
+        limit_req_status 429;
         proxy_pass http://sfpg_backend;
     }
 
     location / {
-        proxy_set_header Host $host;                # REQUIRED: preserve host for Origin checks
-        # Sec-Fetch-Site and Origin pass through by default; do not proxy_hide_header them
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_http_version 1.1;
         proxy_pass http://sfpg_backend;
     }
 }
 ```
 
+**4. Enable and reload:**
+
+```bash
+# Debian/Ubuntu only; files in conf.d are loaded automatically
+sudo ln -s /etc/nginx/sites-available/sfpg.conf /etc/nginx/sites-enabled/
+
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+**5. Verify:**
+
+```bash
+URL=https://gallery.example.com
+
+# HSTS and gzip
+curl -s -D - -o /dev/null -H "Accept-Encoding: gzip" "$URL/gallery/1" \
+  | grep -iE '^(HTTP|strict-transport|content-encoding)'
+# Expected: 200, Strict-Transport-Security, Content-Encoding: gzip
+
+# Revalidation of a compressed page (needs curl 7.84 or newer)
+etag=$(curl -s -o /dev/null -w '%header{etag}' -H "Accept-Encoding: gzip" "$URL/gallery/1")
+curl -s -o /dev/null -w "%{http_code}\n" -H "Accept-Encoding: gzip" \
+  -H "If-None-Match: $etag" "$URL/gallery/1"
+# Expected: 304
+
+# Profiling endpoints are not public
+curl -s -o /dev/null -w "%{http_code}\n" "$URL/debug/pprof/"
+# Expected: 404
+```
+
+Also run the header-forwarding checks in [Reverse Proxy Expectations](#reverse-proxy-expectations) and the [edge rate-limit check](#login-rate-limiting-at-the-reverse-proxy), then confirm renewal with `sudo certbot renew --dry-run`.
+
 **Tuning:**
 
-- `rate=10r/m` — ten requests per minute per IP (align with `login_rate_limit_per_ip` default).
+- `rate=10r/m` — ten requests per minute per IP (align with the `login_rate_limit_per_ip` default).
 - `burst=5 nodelay` — allow short bursts; reduce `burst` for stricter limiting.
-- `limit_req_status 429` — return Too Many Requests (default without this is 503).
-- Brute-force attacks use `POST /login`; `GET /login` returns 400 from the app. Limiting the `/login` location covers both; gallery and static traffic are unaffected.
-
-Reload after changes: `nginx -t && systemctl reload nginx`.
+- `limit_req_status 429` — return Too Many Requests (nginx defaults to 503).
+- The limit covers every method on `/login`, but only `POST` is used for login; gallery and static traffic are unaffected.
+- Host with IPv6 disabled: remove the `listen [::]:…` lines if nginx reports that it cannot bind them.
+- Non-standard HTTPS port: use `proxy_set_header Host $host:$server_port;` and include the port in the redirect. `$host` omits the port, which breaks the `Origin` comparison.
+- `includeSubDomains` also forces HTTPS on every subdomain of the gallery hostname. Remove it if any of them still need plain HTTP.
 
 ### Example: Caddy
 
@@ -489,10 +538,11 @@ gallery.example.com {
 }
 ```
 
-## App-direct development vs Caddy production
+## App-direct development vs proxied production
 
 - **Development:** Browser → `air` on `:8083`. No reverse proxy required.
 - **Production with Caddy:** Browser → Caddy (TLS) → Go backend on `localhost:8081`. Caddy preserves the original `Host` header for same-origin checks, forwards client `Sec-Fetch-Site` and `Origin` by default, and HSTS is enabled via `Strict-Transport-Security`.
+- **Production with nginx:** Browser → nginx (TLS) → Go backend on `127.0.0.1:8081`, using the [Nginx example](#example-nginx) for the same `Host`, HSTS, and compression behavior.
 
 ### Phase 3 smoke checklist (Caddy)
 
@@ -600,7 +650,7 @@ WantedBy=multi-user.target
 - Security Hardening
   - [ ] Review the [Symlink Trust Model](#symlink-trust-model) and apply filesystem hardening if needed
   - [ ] Review [public gallery browsing](#public-gallery-browsing-no-authentication-on-media-routes): sequential IDs are not secret; if content is private, restrict the network or add [edge viewer authentication](#protecting-a-private-gallery-at-the-reverse-proxy)
-  - [ ] Pprof: deny `/debug/*` at the reverse proxy (stock `deploy/Caddyfile`); app blocks forward-header and non-loopback requests (**404**). Direct loopback `curl` with admin session only — see [Profiling Endpoints](#profiling-endpoints-pprof)
+  - [ ] Pprof: deny `/debug/*` at the reverse proxy (included in `deploy/Caddyfile` and the [Nginx example](#example-nginx)); app blocks forward-header and non-loopback requests (**404**). Direct loopback `curl` with admin session only — see [Profiling Endpoints](#profiling-endpoints-pprof)
 
 ## Local Development vs Production
 
@@ -689,7 +739,7 @@ curl -f -H "Host: gallery.example.com" \
 
 The application exposes Go's standard `net/http/pprof` debugging endpoints under `/debug/pprof/`.
 
-**Availability:** Routes are always registered. **Direct** access to the app on loopback (`127.0.0.1` / `::1`) with **no** reverse-proxy forward headers requires admin authentication (**401** without session, **200** with session). Requests that carry `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, or `Forwarded` — including when Caddy connects from `127.0.0.1` — receive **404** before auth. Non-loopback direct access also returns **404**. Stock `deploy/Caddyfile` denies `/debug/*` at the edge (**404** on the public hostname). Use SSH tunnel or local `curl` to `http://127.0.0.1:<port>/debug/pprof/...` without forward headers.
+**Availability:** Routes are always registered. **Direct** access to the app on loopback (`127.0.0.1` / `::1`) with **no** reverse-proxy forward headers requires admin authentication (**401** without session, **200** with session). Requests that carry `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, or `Forwarded` — including when Caddy or nginx connects from `127.0.0.1` — receive **404** before auth. Non-loopback direct access also returns **404**. Stock `deploy/Caddyfile` and the [Nginx example](#example-nginx) deny `/debug/*` at the edge (**404** on the public hostname). Use SSH tunnel or local `curl` to `http://127.0.0.1:<port>/debug/pprof/...` without forward headers.
 
 **Available endpoints:**
 

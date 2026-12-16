@@ -296,27 +296,7 @@ $ ./sfpg
 $ SEPG_SESSION_HTTPONLY=true SEPG_SESSION_SECURE=true SEPG_SESSION_MAX_AGE=604800 SEPG_SESSION_SAMESITE=Lax ./sfpg
 ```
 
-**Nginx Configuration** (example):
-
-```nginx
-upstream app {
-    server backend:8081;
-}
-
-server {
-    listen 443 ssl http2;
-    ssl_certificate /etc/ssl/cert.pem;
-    ssl_certificate_key /etc/ssl/key.pem;
-
-    location / {
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_http_version 1.1;
-        proxy_pass http://app;
-    }
-}
-```
+**Nginx configuration**: see the complete site example in [`DEPLOYMENT.md`](DEPLOYMENT.md#example-nginx).
 
 ### Development Deployment
 

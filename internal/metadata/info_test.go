@@ -174,7 +174,6 @@ func TestParseErrors(t *testing.T) {
 		`[]`,
 		`[{},{}]`,
 		`[null]`,
-		`[{"ExifTool:Error":"File format error"}]`,
 		`[{"XMP:XMP":42}]`,
 		`[{"XMP:XMP":"base64:!!"}]`,
 	} {
@@ -192,4 +191,16 @@ func quote(s string) string {
 // textFields returns the text fields of i in a comparable form.
 func textFields(i IPTC) [6]string {
 	return [6]string{i.Title, i.Description, i.Creator, i.Copyright, i.Credit, i.Source}
+}
+
+// TestParseExifToolError verifies that a file ExifTool cannot read is kept
+// without metadata: the image decoder decides whether it is valid.
+func TestParseExifToolError(t *testing.T) {
+	info, err := parse([]byte(`[{"SourceFile":"test.gif","ExifTool:Error":"File format error"}]`), "test.gif")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if info.Exif != (Exif{}) || textFields(info.IPTC) != textFields(IPTC{}) || len(info.IPTC.Keywords) != 0 || info.XMP.Packet != nil {
+		t.Errorf("parse returned metadata %+v, want none", info)
+	}
 }

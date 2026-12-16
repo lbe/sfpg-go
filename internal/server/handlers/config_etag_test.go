@@ -157,7 +157,9 @@ func (m *mockConfigServiceForETag) UpdateAdminPassword(ctx context.Context, newP
 
 // --- Test cases ---
 
-func TestConfigIncrementETag_UpdatesInMemoryConfig(t *testing.T) {
+// TestConfigIncrementETag_Success verifies that ConfigIncrementETag renders the
+// new ETag, updates the in-memory config, and invalidates the HTTP cache.
+func TestConfigIncrementETag_Success(t *testing.T) {
 	// Initialize templates for RenderTemplate
 	if err := ui.ParseTemplates(web.FS); err != nil {
 		t.Fatalf("Parse templates: %v", err)
@@ -227,6 +229,9 @@ func TestConfigIncrementETag_UpdatesInMemoryConfig(t *testing.T) {
 	}
 	if cfgOps.Cfg.ETagVersion != newETag {
 		t.Errorf("cfgOps.Cfg.ETagVersion = %q, want %q", cfgOps.Cfg.ETagVersion, newETag)
+	}
+	if !cfgOps.InvalidateHTTPCacheCalled {
+		t.Error("InvalidateHTTPCache was not called after ETag increment")
 	}
 }
 
@@ -303,50 +308,5 @@ func TestConfigIncrementETag_LoadError(t *testing.T) {
 
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("Status = %d, want %d", w.Code, http.StatusInternalServerError)
-	}
-}
-
-// TestConfigIncrementETag_InvalidatesHTTPCache verifies that ConfigIncrementETag
-// invokes InvalidateHTTPCache when ETag is incremented, so the HTTP cache is cleared.
-func TestConfigIncrementETag_InvalidatesHTTPCache(t *testing.T) {
-	if err := ui.ParseTemplates(web.FS); err != nil {
-		t.Fatalf("Parse templates: %v", err)
-	}
-
-	newETag := "20260130-03"
-	mockSvc := &mockConfigServiceForETag{
-		incrementETagFunc: func(ctx context.Context) (string, error) {
-			return newETag, nil
-		},
-		loadFunc: func(ctx context.Context) (*config.Config, error) {
-			cfg := config.DefaultConfig()
-			cfg.ETagVersion = newETag
-			return cfg, nil
-		},
-	}
-
-	h := setupTestConfigHandlers(t, mockSvc, nil)
-	h.Ctx = context.Background()
-
-	req := httptest.NewRequest("POST", "/config/increment-etag", nil)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-
-	// Set session to authenticated
-	h.SessionManager.(*mockSessionManagerAuth).authenticated = true
-
-	// Reset the call tracker before invoking
-	cfgOps := h.cfgOps.(*mockConfigOps)
-	cfgOps.InvalidateHTTPCacheCalled = false
-
-	NewConfigETagHandler(h).ConfigIncrementETag(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("Status = %d, want %d, body: %s", w.Code, http.StatusOK, w.Body.String())
-	}
-
-	// Verify that InvalidateHTTPCache was called
-	if !cfgOps.InvalidateHTTPCacheCalled {
-		t.Error("InvalidateHTTPCache was not called after ETag increment")
 	}
 }

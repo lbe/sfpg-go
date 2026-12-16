@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"database/sql"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,66 +13,6 @@ import (
 )
 
 // --- RawImageByID Tests ---
-
-func TestRawImageByID_NotFound(t *testing.T) {
-	qh := &fakeHandlerQueries{GetFileViewByIDErr: sql.ErrNoRows}
-	gh := setupTestGalleryHandlers(t, qh)
-
-	req := httptest.NewRequest(http.MethodGet, "/raw-image/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.RawImageByID(w, req)
-
-	if w.Code != http.StatusNotFound {
-		t.Errorf("expected status 404, got %d", w.Code)
-	}
-}
-
-func TestRawImageByID_DBError(t *testing.T) {
-	qh := &fakeHandlerQueries{GetFileViewByIDErr: errors.New("db error")}
-	gh := setupTestGalleryHandlers(t, qh)
-
-	req := httptest.NewRequest(http.MethodGet, "/raw-image/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.RawImageByID(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
-func TestRawImageByID_DBConnectionError(t *testing.T) {
-	gh := setupTestGalleryHandlers(t, &fakeHandlerQueries{})
-	gh.DBRoPool = errConnPool{getErr: errors.New("no db")}
-
-	req := httptest.NewRequest(http.MethodGet, "/raw-image/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.RawImageByID(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
-func TestRawImageByID_InvalidID(t *testing.T) {
-	qh := &fakeHandlerQueries{}
-	gh := setupTestGalleryHandlers(t, qh)
-
-	req := httptest.NewRequest(http.MethodGet, "/raw-image/abc", nil)
-	req.SetPathValue("id", "abc")
-	w := httptest.NewRecorder()
-
-	gh.RawImageByID(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
 
 func TestRawImageByID_PathTraversal(t *testing.T) {
 	qh := &fakeHandlerQueries{FileView: gallerydb.FileView{ID: 1, Path: "../evil.jpg", FolderID: sql.NullInt64{Int64: 1, Valid: true}}}

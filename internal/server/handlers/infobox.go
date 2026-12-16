@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/lbe/sfpg-go/internal/gallerydb"
@@ -16,10 +15,8 @@ import (
 // InfoBoxFolder handles GET /info/folder/{id}, returning folder metadata HTML with Last-Modified caching.
 // ConditionalMiddleware generates 304 Not Modified on Last-Modified match.
 func (h *GalleryHandlers) InfoBoxFolder(w http.ResponseWriter, r *http.Request) {
-	idStr := r.PathValue("id")
-	folderID, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil {
-		h.ServerError(w, r, fmt.Errorf("invalid folder id: %s", idStr))
+	folderID, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 
@@ -74,10 +71,8 @@ func (h *GalleryHandlers) InfoBoxFolder(w http.ResponseWriter, r *http.Request) 
 // InfoBoxImage handles GET /info/image/{id}, returning image metadata HTML with Last-Modified caching.
 // ConditionalMiddleware generates 304 Not Modified on Last-Modified match.
 func (h *GalleryHandlers) InfoBoxImage(w http.ResponseWriter, r *http.Request) {
-	idStr := r.PathValue("id")
-	fileID, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil {
-		h.ServerError(w, r, fmt.Errorf("invalid file id: %s", idStr))
+	fileID, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 

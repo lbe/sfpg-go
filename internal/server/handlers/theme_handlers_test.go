@@ -23,18 +23,6 @@ func testThemeHandlers(sm *mockThemeSessionManager, cfgOps *mockConfigOps, helpe
 	return NewThemeHandlers(sm, cfgOps.GetConfig, helper.AddCommonTemplateData, helper.ServerError)
 }
 
-// TestNewThemeHandlers verifies the constructor properly sets all dependencies
-func TestNewThemeHandlers(t *testing.T) {
-	sm := &mockThemeSessionManager{}
-	cfgOps := &mockConfigOps{Cfg: config.DefaultConfig()}
-	helper := &mockTemplateHelpers{}
-	handlers := testThemeHandlers(sm, cfgOps, helper)
-
-	if handlers == nil {
-		t.Fatal("NewThemeHandlers returned nil")
-	}
-}
-
 // TestThemeHandlers_GetEffectiveTheme verifies theme resolution priority:
 // 1. Cookie (if valid), 2. Server default
 func TestThemeHandlers_GetEffectiveTheme(t *testing.T) {
@@ -324,22 +312,6 @@ func TestThemeHandlers_ThemeModalHandler_NilConfig(t *testing.T) {
 	}
 }
 
-// TestThemeHandlers_ThemeModalHandler_RendererError verifies serverError is called on render error
-func TestThemeHandlers_ThemeModalHandler_RendererError(t *testing.T) {
-	defaultConfig := config.DefaultConfig()
-	defaultConfig.Themes = []string{"dark", "light"}
-	cfgOps := &mockConfigOps{Cfg: defaultConfig}
-	helper := &mockTemplateHelpers{}
-	handlers := testThemeHandlers(&mockThemeSessionManager{}, cfgOps, helper)
-
-	req := httptest.NewRequest("GET", "/theme/modal", nil)
-	rec := httptest.NewRecorder()
-
-	handlers.ThemeModalHandler(rec, req)
-
-	// ServerError is handled by mockTemplateHelpers
-}
-
 // TestThemeHandlers_ThemeModalHandler_WithCookie verifies modal uses cookie theme when valid
 func TestThemeHandlers_ThemeModalHandler_WithCookie(t *testing.T) {
 	defaultConfig := config.DefaultConfig()
@@ -424,15 +396,5 @@ func TestThemeHandlers_ThemeModalHandler_NoCookie(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Errorf("Expected status %d, got %d", http.StatusOK, rec.Code)
-	}
-}
-
-// TestThemeCookieConstants verifies cookie constant values
-func TestThemeCookieConstants(t *testing.T) {
-	if ThemeCookieName != "theme" {
-		t.Errorf("ThemeCookieName = %v, want 'theme'", ThemeCookieName)
-	}
-	if ThemeCookieMaxAge != 365*24*60*60 {
-		t.Errorf("ThemeCookieMaxAge = %v, want %v", ThemeCookieMaxAge, 365*24*60*60)
 	}
 }

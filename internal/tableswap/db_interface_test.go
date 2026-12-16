@@ -3,7 +3,6 @@ package tableswap
 import (
 	"context"
 	"database/sql"
-	"testing"
 
 	"github.com/lbe/sfpg-go/internal/dbconnpool"
 )
@@ -18,7 +17,3 @@ var (
 	_ func(context.Context, DB, string) error                                           = CreateIndexes
 	_ func(context.Context, *dbconnpool.CpConn, func(*dbconnpool.CpConn), string) error = Swap
 )
-
-func TestPublicAPISignaturesAndDBInterface(t *testing.T) {
-	// Presence of the var block above is the assertion.
-}

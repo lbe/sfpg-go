@@ -305,57 +305,6 @@ func TestAuthMiddleware_NilConfig(t *testing.T) {
 // Conditional Middleware Tests
 // ============================================================================
 
-// TestMatchesETag_ExactMatch tests exact ETag match
-func TestMatchesETag_ExactMatch(t *testing.T) {
-	etag := `"abc123"`
-	ifNoneMatch := `"abc123"`
-
-	if !matchesETag(etag, ifNoneMatch) {
-		t.Error("matchesETag() should return true for exact match")
-	}
-}
-
-// TestMatchesETag_NoMatch tests ETag mismatch
-func TestMatchesETag_NoMatch(t *testing.T) {
-	etag := `"abc123"`
-	ifNoneMatch := `"xyz789"`
-
-	if matchesETag(etag, ifNoneMatch) {
-		t.Error("matchesETag() should return false for mismatch")
-	}
-}
-
-// TestMatchesETag_Wildcard tests wildcard match
-func TestMatchesETag_Wildcard(t *testing.T) {
-	etag := `"abc123"`
-	ifNoneMatch := "*"
-
-	if !matchesETag(etag, ifNoneMatch) {
-		t.Error("matchesETag() should return true for wildcard")
-	}
-}
-
-// TestMatchesETag_MultipleValues tests multiple ETag values
-func TestMatchesETag_MultipleValues(t *testing.T) {
-	etag := `"abc123"`
-	ifNoneMatch := `"xyz789", "abc123", "def456"`
-
-	if !matchesETag(etag, ifNoneMatch) {
-		t.Error("matchesETag() should return true when etag found in list")
-	}
-}
-
-// TestMatchesETag_WeakMatch tests weak ETag matching
-func TestMatchesETag_WeakMatch(t *testing.T) {
-	etag := `W/"abc123"`
-	ifNoneMatch := `"abc123"`
-
-	// Weak and strong ETags should match for If-None-Match
-	if !matchesETag(etag, ifNoneMatch) {
-		t.Error("matchesETag() should match weak and strong ETags")
-	}
-}
-
 // TestMatchesLastModified_Before tests modified before check date
 func TestMatchesLastModified_Before(t *testing.T) {
 	lastModified := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -386,36 +335,6 @@ func TestMatchesLastModified_Exact(t *testing.T) {
 	}
 }
 
-// TestConditionalMiddleware_ETag_304Response tests handler can check ETag and return 304
-func TestConditionalMiddleware_ETag_304Response(t *testing.T) {
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		etag := `"abc123"`
-		ifNoneMatch := r.Header.Get("If-None-Match")
-
-		// Handler checks if ETag matches
-		if ifNoneMatch != "" && matchesETag(etag, ifNoneMatch) {
-			w.Header().Set("ETag", etag)
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-
-		w.Header().Set("ETag", etag)
-		w.WriteHeader(200)
-	})
-
-	mw := ConditionalMiddleware(handler)
-
-	req := httptest.NewRequest("GET", "/test", nil)
-	req.Header.Set("If-None-Match", `"abc123"`)
-	w := httptest.NewRecorder()
-
-	mw.ServeHTTP(w, req)
-
-	if w.Code != 304 {
-		t.Errorf("Response code = %d, want 304", w.Code)
-	}
-}
-
 // TestConditionalMiddleware_ETag_200Response tests 200 on ETag mismatch
 func TestConditionalMiddleware_ETag_200Response(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -438,42 +357,6 @@ func TestConditionalMiddleware_ETag_200Response(t *testing.T) {
 
 	if w.Body.String() != "content" {
 		t.Errorf("Response body = %q, want %q", w.Body.String(), "content")
-	}
-}
-
-// TestConditionalMiddleware_LastModified_304Response tests 304 on Last-Modified match
-func TestConditionalMiddleware_LastModified_304Response(t *testing.T) {
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lastModifiedStr := "Mon, 02 Jan 2024 12:00:00 GMT"
-		ifModSince := r.Header.Get("If-Modified-Since")
-
-		// Handler checks if Last-Modified matches
-		if ifModSince != "" {
-			ifModSinceTime, err := time.Parse(time.RFC1123, ifModSince)
-			if err == nil {
-				lastModTime, err := time.Parse(time.RFC1123, lastModifiedStr)
-				if err == nil && matchesLastModified(lastModTime, ifModSinceTime) {
-					w.Header().Set("Last-Modified", lastModifiedStr)
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-			}
-		}
-
-		w.Header().Set("Last-Modified", lastModifiedStr)
-		w.WriteHeader(200)
-	})
-
-	mw := ConditionalMiddleware(handler)
-
-	req := httptest.NewRequest("GET", "/test", nil)
-	req.Header.Set("If-Modified-Since", "Mon, 02 Jan 2024 12:00:00 GMT")
-	w := httptest.NewRecorder()
-
-	mw.ServeHTTP(w, req)
-
-	if w.Code != 304 {
-		t.Errorf("Response code = %d, want 304", w.Code)
 	}
 }
 
@@ -575,70 +458,6 @@ func TestConditionalMiddleware_WriteThrough_HeadWithoutValidators(t *testing.T) 
 
 	if w.Body.Len() != 0 {
 		t.Errorf("HEAD response body length = %d, want 0 (Finalize path must still cut body)", w.Body.Len())
-	}
-}
-
-// TestConditionalMiddleware_PreserveHeaders tests 304 preserves cache headers
-func TestConditionalMiddleware_PreserveHeaders(t *testing.T) {
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		etag := `"abc123"`
-		ifNoneMatch := r.Header.Get("If-None-Match")
-
-		w.Header().Set("ETag", etag)
-		w.Header().Set("Cache-Control", "max-age=3600")
-		w.Header().Set("Vary", "Accept-Encoding")
-
-		// Check and return 304 if match
-		if ifNoneMatch != "" && matchesETag(etag, ifNoneMatch) {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-
-		w.WriteHeader(200)
-	})
-
-	mw := ConditionalMiddleware(handler)
-
-	req := httptest.NewRequest("GET", "/test", nil)
-	req.Header.Set("If-None-Match", `"abc123"`)
-	w := httptest.NewRecorder()
-
-	mw.ServeHTTP(w, req)
-
-	if w.Code != 304 {
-		t.Errorf("Response code = %d, want 304", w.Code)
-	}
-
-	if w.Header().Get("ETag") != `"abc123"` {
-		t.Error("ETag should be preserved in 304 response")
-	}
-
-	if w.Header().Get("Cache-Control") == "" {
-		t.Error("Cache-Control should be preserved in 304 response")
-	}
-}
-
-// TestConditionalMiddleware_HEAD_SkipsBody verifies HEAD requests don't send body on 200
-func TestConditionalMiddleware_HEAD_SkipsBody(t *testing.T) {
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("body content"))
-	})
-
-	mw := ConditionalMiddleware(handler)
-
-	req := httptest.NewRequest("HEAD", "/test", nil)
-	w := httptest.NewRecorder()
-
-	mw.ServeHTTP(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("Response code = %d, want 200", w.Code)
-	}
-
-	if w.Body.Len() > 0 {
-		t.Errorf("HEAD response body length = %d, want 0", w.Body.Len())
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -66,20 +65,6 @@ func (m *mockSessionManagerUnauthenticated) IsAuthenticated(w http.ResponseWrite
 
 func (m *mockSessionManagerUnauthenticated) SetAuthenticated(w http.ResponseWriter, r *http.Request, authenticated bool) error {
 	return nil
-}
-
-func TestNewServerHandlers(t *testing.T) {
-	sm := &mockSessionManagerAuthenticated{}
-	serverCtl := &mockServerControl{}
-	helper := &mockTemplateHelpers{}
-	handlers := NewServerHandlers(sm, serverCtl, helper.AddCommonTemplateData, helper.ServerError)
-
-	if handlers == nil {
-		t.Fatal("NewServerHandlers returned nil")
-	}
-	if handlers.sessionManager != sm {
-		t.Error("sessionManager not set correctly")
-	}
 }
 
 func TestServerShutdownPost_Unauthorized(t *testing.T) {
@@ -249,16 +234,6 @@ func TestServerDiscoveryPost_DoesNotResetBeforeTrigger(t *testing.T) {
 	}
 	if serverCtl.ResetStatsCalled {
 		t.Error("ServerDiscoveryPost must not call ResetStats before TriggerDiscovery")
-	}
-
-	// Source guard: the production handler file has no ResetStats anywhere once
-	// the reset lives in App.TriggerDiscovery. Reject if the call is reintroduced.
-	src, err := os.ReadFile("server_handlers.go")
-	if err != nil {
-		t.Fatalf("failed to read server_handlers.go: %v", err)
-	}
-	if strings.Contains(string(src), "ResetStats") {
-		t.Error("server_handlers.go must not contain ResetStats (reset is inside App.TriggerDiscovery)")
 	}
 }
 

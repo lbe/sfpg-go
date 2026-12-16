@@ -6,15 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 )
 
 // ThumbnailByID returns cached thumbnail with ETag support. ConditionalMiddleware generates 304 on ETag match.
 func (h *GalleryHandlers) ThumbnailByID(w http.ResponseWriter, r *http.Request) {
-	idStr := r.PathValue("id")
-	fileID, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil {
-		h.ServerError(w, r, fmt.Errorf("invalid file id for thumbnail: %s", idStr))
+	fileID, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 
@@ -55,10 +52,8 @@ func (h *GalleryHandlers) ThumbnailByID(w http.ResponseWriter, r *http.Request) 
 
 // FolderThumbnailByID streams folder thumbnails from disk. ConditionalMiddleware not applied to avoid buffering large binary data.
 func (h *GalleryHandlers) FolderThumbnailByID(w http.ResponseWriter, r *http.Request) {
-	idStr := r.PathValue("id")
-	folderID, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil {
-		h.ServerError(w, r, fmt.Errorf("invalid folder id: %s", idStr))
+	folderID, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,6 +21,9 @@ import (
 // errMetadata marks a failure to read a file's metadata, so it is classified
 // as exif even when the underlying message mentions another stage.
 var errMetadata = errors.New("failed to extract EXIF data")
+
+// sniffLen is the most bytes http.DetectContentType considers.
+const sniffLen = 512
 
 // InvalidReason returns the reason recorded in invalid_files for a file
 // ProcessDiscoveryFile failed on: non-image, decode, thumbnail, exif, open or
@@ -48,8 +52,8 @@ func InvalidReason(err error) string {
 	}
 }
 
-// processFileContents reads a file once, extracts its metadata, and makes its
-// thumbnail and hashes.
+// processFileContents checks that a file is an image from its first bytes,
+// reads it once, extracts its metadata, and makes its thumbnail and hashes.
 func processFileContents(ctx context.Context, file *File, extractor *metadata.Extractor, generators *thumbnail.Pool) error {
 	path := filepath.Join(file.ImagesDir, filepath.FromSlash(file.Path))
 	imageFile, err := os.Open(path)
@@ -63,6 +67,22 @@ func processFileContents(ctx context.Context, file *File, extractor *metadata.Ex
 		}
 	}()
 
+	// Reject a non-image from its first bytes, before reading the whole file.
+	var head [sniffLen]byte
+	n, err := io.ReadFull(imageFile, head[:])
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("read source file %q: %w", file.Path, err)
+	}
+	file.File.MimeType = sql.NullString{Valid: true, String: http.DetectContentType(head[:n])}
+	if len(file.File.MimeType.String) < 5 || file.File.MimeType.String[:5] != "image" {
+		fmt.Print("\r")
+		slog.Warn("processFile non image file.MimeType - Skipping", "file.MimeType", file.File.MimeType, "path", file.Path)
+		return fmt.Errorf("non-image file: %v", file.File.MimeType.String)
+	}
+	if _, err = imageFile.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("read source file %q: %w", file.Path, err)
+	}
+
 	g := generators.Get()
 	defer generators.Put(g)
 	data, err := g.Read(ctx, imageFile, file.File.SizeBytes.Int64)
@@ -70,18 +90,7 @@ func processFileContents(ctx context.Context, file *File, extractor *metadata.Ex
 		return fmt.Errorf("read source file %q: %w", file.Path, err)
 	}
 
-	file.File.MimeType = sql.NullString{Valid: true, String: http.DetectContentType(data)}
-	if len(file.File.MimeType.String) < 5 || file.File.MimeType.String[:5] != "image" {
-		fmt.Print("\r")
-		slog.Warn("processFile non image file.MimeType - Skipping", "file.MimeType", file.File.MimeType, "path", file.Path)
-		return fmt.Errorf("non-image file: %v", file.File.MimeType.String)
-	}
-
-	// ExifTool reads the file itself, by path.
-	if file.Metadata, err = extractor.Extract(ctx, path); err != nil {
-		return fmt.Errorf("%w: %w", errMetadata, err)
-	}
-
+	// DecodeConfig runs first, so a file Go cannot decode costs no ExifTool call.
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		slog.Error("processFile image.DecodeConfig", "err", err)
@@ -89,6 +98,11 @@ func processFileContents(ctx context.Context, file *File, extractor *metadata.Ex
 	}
 	file.File.Width = sql.NullInt64{Int64: int64(config.Width), Valid: true}
 	file.File.Height = sql.NullInt64{Int64: int64(config.Height), Valid: true}
+
+	// ExifTool reads the file itself, by path.
+	if file.Metadata, err = extractor.Extract(ctx, path); err != nil {
+		return fmt.Errorf("%w: %w", errMetadata, err)
+	}
 
 	thumb, md5, phash, err := g.GenerateThumbnailAndHashes(ctx, config.Width, config.Height)
 	if err != nil {

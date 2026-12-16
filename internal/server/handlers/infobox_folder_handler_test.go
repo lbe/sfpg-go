@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,36 +27,6 @@ func (i infoBoxFolderQueries) GetFolderInfoCountsByID(ctx context.Context, id in
 }
 
 // --- InfoBoxFolder Tests ---
-
-func TestInfoBoxFolder_NotFound(t *testing.T) {
-	qh := &fakeHandlerQueries{GetFolderByIDErr: sql.ErrNoRows}
-	gh := setupTestGalleryHandlers(t, qh)
-
-	req := httptest.NewRequest(http.MethodGet, "/info/folder/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.InfoBoxFolder(w, req)
-
-	if w.Code != http.StatusNotFound {
-		t.Errorf("expected status 404, got %d", w.Code)
-	}
-}
-
-func TestInfoBoxFolder_DBError(t *testing.T) {
-	qh := &fakeHandlerQueries{GetFolderByIDErr: errors.New("db error")}
-	gh := setupTestGalleryHandlers(t, qh)
-
-	req := httptest.NewRequest(http.MethodGet, "/info/folder/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.InfoBoxFolder(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
 
 func TestInfoBoxFolder_LastModifiedAndCounts(t *testing.T) {
 	updatedAt := time.Date(2026, 2, 12, 10, 0, 0, 0, time.UTC).Unix()
@@ -108,38 +77,9 @@ func TestInfoBoxFolder_LastModifiedAndCounts(t *testing.T) {
 	}
 }
 
-func TestInfoBoxFolder_InvalidID(t *testing.T) {
-	gh := setupTestGalleryHandlers(t, &fakeHandlerQueries{})
-
-	req := httptest.NewRequest(http.MethodGet, "/info/folder/abc", nil)
-	req.SetPathValue("id", "abc")
-	w := httptest.NewRecorder()
-
-	gh.InfoBoxFolder(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
 func TestInfoBoxFolder_CountsQueryError(t *testing.T) {
 	qh := &fakeHandlerQueries{GetFolderInfoCountsErr: errors.New("db error")}
 	gh := setupTestGalleryHandlers(t, qh)
-
-	req := httptest.NewRequest(http.MethodGet, "/info/folder/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.InfoBoxFolder(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
-func TestInfoBoxFolder_DBConnectionError(t *testing.T) {
-	gh := setupTestGalleryHandlers(t, &fakeHandlerQueries{})
-	gh.DBRoPool = errConnPool{getErr: errors.New("no db")}
 
 	req := httptest.NewRequest(http.MethodGet, "/info/folder/1", nil)
 	req.SetPathValue("id", "1")

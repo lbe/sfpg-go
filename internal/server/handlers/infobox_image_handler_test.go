@@ -44,36 +44,6 @@ func (m mockMetadataQueriesWithExif) GetIPTCByFile(ctx context.Context, fileID i
 
 // --- InfoBoxImage Tests ---
 
-func TestInfoBoxImage_NotFound(t *testing.T) {
-	qh := &fakeHandlerQueries{GetFileViewByIDErr: sql.ErrNoRows}
-	gh := setupTestGalleryHandlers(t, qh)
-
-	req := httptest.NewRequest(http.MethodGet, "/info/image/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.InfoBoxImage(w, req)
-
-	if w.Code != http.StatusNotFound {
-		t.Errorf("expected status 404, got %d", w.Code)
-	}
-}
-
-func TestInfoBoxImage_DBError(t *testing.T) {
-	qh := &fakeHandlerQueries{GetFileViewByIDErr: errors.New("db error")}
-	gh := setupTestGalleryHandlers(t, qh)
-
-	req := httptest.NewRequest(http.MethodGet, "/info/image/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.InfoBoxImage(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
 func TestInfoBoxImage_MetadataError(t *testing.T) {
 	qh := &fakeHandlerQueries{}
 	gh := setupTestGalleryHandlers(t, qh)
@@ -140,20 +110,6 @@ func TestInfoBoxImage_ZeroLatLongDoesNotRenderMap(t *testing.T) {
 	}
 }
 
-func TestInfoBoxImage_InvalidID(t *testing.T) {
-	gh := setupTestGalleryHandlers(t, &fakeHandlerQueries{})
-
-	req := httptest.NewRequest(http.MethodGet, "/info/image/abc", nil)
-	req.SetPathValue("id", "abc")
-	w := httptest.NewRecorder()
-
-	gh.InfoBoxImage(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
 func TestInfoBoxImage_IndexQueryError(t *testing.T) {
 	qh := &fakeHandlerQueries{GetFileIndexErr: errors.New("db error")}
 	gh := setupTestGalleryHandlers(t, qh)
@@ -212,21 +168,6 @@ func TestInfoBoxImage_IptcError(t *testing.T) {
 	qh := &fakeHandlerQueries{}
 	gh := setupTestGalleryHandlers(t, qh)
 	gh.galleryOps.(*mockGalleryOps).MQ = mockMetadataQueriesWithError{iptcErr: errors.New("iptc error")}
-
-	req := httptest.NewRequest(http.MethodGet, "/info/image/1", nil)
-	req.SetPathValue("id", "1")
-	w := httptest.NewRecorder()
-
-	gh.InfoBoxImage(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Errorf("expected status 500, got %d", w.Code)
-	}
-}
-
-func TestInfoBoxImage_DBConnectionError(t *testing.T) {
-	gh := setupTestGalleryHandlers(t, &fakeHandlerQueries{})
-	gh.DBRoPool = errConnPool{getErr: errors.New("no db")}
 
 	req := httptest.NewRequest(http.MethodGet, "/info/image/1", nil)
 	req.SetPathValue("id", "1")

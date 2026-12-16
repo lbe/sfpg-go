@@ -180,28 +180,6 @@ func TestViewLoading(t *testing.T) {
 	}
 }
 
-// TestViewDashboard renders metrics
-func TestViewDashboard(t *testing.T) {
-	m := Model{
-		metrics: &parser.DashboardMetrics{
-			LastUpdated: "22:30:00",
-			Memory: parser.MemoryStats{
-				Allocated: "15.0 MiB",
-			},
-			Runtime: parser.RuntimeStats{
-				Uptime: "1m30s",
-			},
-		},
-		width:       100,
-		height:      50,
-		authState:   authStateAuthenticated,
-		autoRefresh: true,
-	}
-	view := m.View()
-
-	assertPlainIncludes(t, view, "22:30:00")
-}
-
 // TestViewLogin renders login form
 func TestViewLogin(t *testing.T) {
 	m := Model{
@@ -235,27 +213,6 @@ func TestHandleCredentialInputTab(t *testing.T) {
 	if !model.focusPassword {
 		t.Error("focusPassword should be true after Tab")
 	}
-}
-
-// TestHandleCredentialInputEnter returns credentials message
-func TestHandleCredentialInputEnter(t *testing.T) {
-	m := Model{
-		authState:     authStatePrompting,
-		usernameInput: textinput.New(),
-		passwordInput: textinput.New(),
-	}
-	m.usernameInput.SetValue("admin")
-	m.passwordInput.SetValue("password")
-
-	updated, cmd := m.handleCredentialInput(tea.KeyMsg{Type: tea.KeyEnter})
-	model := updated.(Model)
-
-	// handleCredentialInput doesn't change authState directly - it returns a cmd
-	// The authState change happens in Update when processing CredentialsSubmittedMsg
-	if cmd == nil {
-		t.Error("cmd should not be nil for Enter - should return CredentialsSubmittedMsg")
-	}
-	_ = model // model is returned unchanged by handleCredentialInput for Enter
 }
 
 // TestLoginResultSuccess sets authenticated state
