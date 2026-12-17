@@ -2189,7 +2189,7 @@ func TestApp_ApplyConfig_SyncsLoginRateLimitMax(t *testing.T) {
 	app.ApplyConfig()
 
 	router := app.getRouter()
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		req := httptest.NewRequest(http.MethodPost, "http://example.com/login",
 			strings.NewReader("username=foo&password=bar"))
 		req.Host = "example.com"

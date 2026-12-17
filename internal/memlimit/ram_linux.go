@@ -37,7 +37,7 @@ func ramFromFiles(meminfo, cgroupMax []byte) uint64 {
 
 // parseMemTotal returns MemTotal from /proc/meminfo content in bytes.
 func parseMemTotal(data []byte) (uint64, bool) {
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 || fields[0] != "MemTotal:" {
 			continue

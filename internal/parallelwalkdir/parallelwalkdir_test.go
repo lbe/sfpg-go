@@ -241,8 +241,7 @@ func evalDirRealPathForTest(current string, bufs *readDirBuffers) (PathHash, boo
 func reportedPathForWalkTest(tempRoot, reported string) string {
 	reported = filepath.ToSlash(reported)
 	walkRoot := filepath.ToSlash(filepath.Join(tempRoot, "rootDir"))
-	if strings.HasPrefix(reported, walkRoot) {
-		suffix := strings.TrimPrefix(reported, walkRoot)
+	if suffix, ok := strings.CutPrefix(reported, walkRoot); ok {
 		suffix = strings.TrimPrefix(suffix, "/")
 		if suffix == "" {
 			return "rootDir"

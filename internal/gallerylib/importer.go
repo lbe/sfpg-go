@@ -178,7 +178,7 @@ func (imp *Importer) UpsertFolderChain(ctx context.Context, dir string) (int64, 
 	if strings.HasPrefix(dir, "/") {
 		pathAccum = "/"
 	}
-	for _, p := range strings.Split(dir, "/") {
+	for p := range strings.SplitSeq(dir, "/") {
 		if p == "" { // Skip empty segments (e.g., from leading / or //)
 			continue
 		}

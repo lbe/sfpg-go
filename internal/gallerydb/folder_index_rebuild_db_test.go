@@ -62,7 +62,7 @@ func TestInsertFileFolderIndexNewRows_OnePrepareManyExec(t *testing.T) {
 		prepareCount++
 		return origPrepare(c, d, query)
 	}
-	stmtExecContextFn = func(c context.Context, s *sql.Stmt, args ...interface{}) (sql.Result, error) {
+	stmtExecContextFn = func(c context.Context, s *sql.Stmt, args ...any) (sql.Result, error) {
 		execCount++
 		return origExec(c, s, args...)
 	}

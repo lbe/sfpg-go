@@ -50,7 +50,7 @@ func lightboxFixture(t *testing.T, minImages int) ([]lightboxFile, lightboxFile)
 	}
 
 	var files []lightboxFile
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -163,11 +163,10 @@ func extractLightboxInitArgs(t *testing.T, doc *html.Node) (current, next, prev 
 // me in initLightboxRouter(me, 'id', 'curr', 'next', 'prev').
 func quotedStringsFromInitLightboxRouter(script string) ([]string, error) {
 	const marker = "initLightboxRouter"
-	idx := strings.Index(script, marker)
-	if idx < 0 {
+	_, rest, ok := strings.Cut(script, marker)
+	if !ok {
 		return nil, fmt.Errorf("initLightboxRouter not found")
 	}
-	rest := script[idx+len(marker):]
 	open := strings.Index(rest, "(")
 	if open < 0 {
 		return nil, fmt.Errorf("missing (")

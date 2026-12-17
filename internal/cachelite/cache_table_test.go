@@ -15,7 +15,7 @@ func TestRotateCacheTable(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().Unix()
 
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		path := fmt.Sprintf("/rotate/%d", i)
 		key := NewCacheKey(CacheKeyParams{Method: "GET", Path: path})
 		entry := &HTTPCacheEntry{
@@ -137,7 +137,7 @@ func TestCountCacheEntries(t *testing.T) {
 		t.Fatalf("empty CountCacheEntries = %d, want 0", count)
 	}
 
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		path := fmt.Sprintf("/count/%d", i)
 		key := NewCacheKey(CacheKeyParams{Method: "GET", Path: path})
 		entry := &HTTPCacheEntry{

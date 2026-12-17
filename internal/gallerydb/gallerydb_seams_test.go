@@ -295,7 +295,7 @@ func assertTarget(t *testing.T, targets []BatchLoadTarget, path, variant string)
 func seedBatchLoadTargetRowsN(t *testing.T, q *CustomQueries, ctx context.Context, folderCount, fileCount int) (folderIDs, fileIDs []int64) {
 	t.Helper()
 	now := time.Now().Unix()
-	for n := 0; n < folderCount; n++ {
+	for n := range folderCount {
 		folderPath := "/batchseed" + strconv.Itoa(n)
 		pathID, err := q.UpsertFolderPathReturningID(ctx, folderPath)
 		if err != nil {
@@ -309,7 +309,7 @@ func seedBatchLoadTargetRowsN(t *testing.T, q *CustomQueries, ctx context.Contex
 		}
 		folderIDs = append(folderIDs, folder.ID)
 	}
-	for n := 0; n < fileCount; n++ {
+	for n := range fileCount {
 		filePath := "/batchseed0/photo" + strconv.Itoa(n) + ".jpg"
 		filePathID, err := q.UpsertFilePathReturningID(ctx, filePath)
 		if err != nil {

@@ -113,8 +113,7 @@ func waitForURLReady(url string) error {
 }
 
 func TestRuntimeManager_TriggerRestart_GracefulShutdown(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	m := NewRuntimeManager(ctx)
 	addr := getEphemeralAddr(t)
@@ -145,8 +144,7 @@ func TestRuntimeManager_TriggerRestart_GracefulShutdown(t *testing.T) {
 }
 
 func TestRuntimeManager_TriggerRestart_Idempotent(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	m := NewRuntimeManager(ctx)
 	addr := getEphemeralAddr(t)

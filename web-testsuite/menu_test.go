@@ -103,7 +103,7 @@ func TestMenu_ShowsCorrectState_AfterMultipleRequests(t *testing.T) {
 	login(t, client)
 
 	// Make several authenticated requests (simulating Dashboard polling + navigation)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		dashResp, err := client.Get(serverURL + "/dashboard")
 		if err != nil {
 			t.Fatalf("attempt %d: GET /dashboard failed: %v", i, err)
@@ -228,7 +228,7 @@ func TestMenu_SimulatesBackNavigation(t *testing.T) {
 	}
 
 	// Simulate dashboard polling (multiple partial requests)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		pollResp := doRequest(t, client, "GET", "/dashboard", nil, true)
 		pollResp.Body.Close()
 		if pollResp.StatusCode != http.StatusOK {
@@ -263,7 +263,7 @@ func TestMenu_SessionSurvives_DashboardPollingThenRecheck(t *testing.T) {
 	login(t, client)
 
 	// Simulate multiple dashboard partial requests (like the HTMX polling)
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		dashResp := doRequest(t, client, "GET", "/dashboard", nil, true) // HX-Request
 		dashResp.Body.Close()
 		if dashResp.StatusCode != http.StatusOK {

@@ -60,7 +60,6 @@ func TestAuthRoutes_NoAuth(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(fmt.Sprintf("#%d-unauth-%s", tt.num, tt.name), func(t *testing.T) {
 			client := newClient()
 			resp := doRequest(t, client, tt.method, tt.path, tt.body, tt.hx)
@@ -141,7 +140,6 @@ func TestAuthRoutes_Auth(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(fmt.Sprintf("#%d-auth-%s", tt.num, tt.name), func(t *testing.T) {
 			// Skip destructive tests
 			if tt.skip {

@@ -25,14 +25,8 @@ import (
 func highEntropyHTML(minSize int) []byte {
 	prefix := []byte("<!DOCTYPE html><html><body><div>")
 	suffix := []byte("</div></body></html>")
-	target := minSize
-	if target < len(prefix)+len(suffix) {
-		target = len(prefix) + len(suffix)
-	}
-	payloadLen := target - len(prefix) - len(suffix)
-	if payloadLen < 0 {
-		payloadLen = 0
-	}
+	target := max(minSize, len(prefix)+len(suffix))
+	payloadLen := max(target-len(prefix)-len(suffix), 0)
 	// Fill with high-entropy bytes (crypto/rand is incompressible)
 	payload := make([]byte, payloadLen)
 	_, _ = rand.Read(payload)
@@ -540,7 +534,7 @@ func TestCacheBodyCompression_StoredByteAccounting(t *testing.T) {
 	var uncompressedTotal int64
 
 	entries := make([]*HTTPCacheEntry, 3)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		body := testPlainHTML(2000 + i*500) // 2000, 2500, 3000 bytes
 		uncompressedTotal += int64(len(body))
 		entries[i] = &HTTPCacheEntry{
@@ -758,14 +752,6 @@ func TestCacheBodyCompression_NonHTMLGarbageFails(t *testing.T) {
 	if !errors.Is(err, ErrUnrecognizedCacheBody) {
 		t.Fatalf("expected ErrUnrecognizedCacheBody, got %v", err)
 	}
-}
-
-// min returns the smaller of a and b.
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // ensure io is used (for highEntropyHTML rand.Read)

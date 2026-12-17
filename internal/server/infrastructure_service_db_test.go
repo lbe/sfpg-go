@@ -215,7 +215,7 @@ func TestInfrastructureService_CacheStored_EvictsOverLimit(t *testing.T) {
 	infra.InitializeHTTPCache(cfgHTTPCache)
 
 	// Seed cache store with entries that exceed the max total size.
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		entry := &cachelite.HTTPCacheEntry{
 			Key:           "seed-" + string(rune('a'+i)),
 			Path:          "/gallery/1",

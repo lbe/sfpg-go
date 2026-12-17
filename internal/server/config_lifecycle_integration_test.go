@@ -577,7 +577,7 @@ func TestLastKnownGood_SavedOnConfigUpdate(t *testing.T) {
 	}
 
 	// Parse YAML to verify it contains the updated values
-	var yamlData map[string]interface{}
+	var yamlData map[string]any
 	if err := yaml.Unmarshal([]byte(lastKnownGoodYAML), &yamlData); err != nil {
 		t.Fatalf("Failed to parse last known good YAML: %v", err)
 	}

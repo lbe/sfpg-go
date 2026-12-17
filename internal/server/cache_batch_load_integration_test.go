@@ -346,7 +346,7 @@ func TestIntegration_CacheBatchLoad_ShutdownNoFlushErrors(t *testing.T) {
 	}
 
 	// Create ~30 child folders and ~30 files -> ~120 targets (enough for WriteBatcher backlog)
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		path := "/seed/f" + fmt.Sprintf("%d", i)
 		fpID, err := cpcRw.Queries.UpsertFolderPathReturningID(ctx, path)
 		if err != nil {
@@ -363,7 +363,7 @@ func TestIntegration_CacheBatchLoad_ShutdownNoFlushErrors(t *testing.T) {
 			t.Fatalf("UpsertFolderReturningFolder %s: %v", path, err)
 		}
 	}
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		path := "/seed/img" + fmt.Sprintf("%02d", i) + ".jpg"
 		fpID, err := cpcRw.Queries.UpsertFilePathReturningID(ctx, path)
 		if err != nil {

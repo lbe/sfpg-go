@@ -110,7 +110,7 @@ func setSharedPoolIdleConnBusyTimeoutMS(t *testing.T, ms int) {
 	}
 	ctx := context.Background()
 	held := make([]*dbconnpool.CpConn, 0, sharedCachePoolMaxConns)
-	for i := 0; i < sharedCachePoolMaxConns; i++ {
+	for range sharedCachePoolMaxConns {
 		cpc, err := sharedCacheRWP.Get()
 		if err != nil {
 			for _, h := range held {

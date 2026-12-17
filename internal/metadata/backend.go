@@ -38,8 +38,7 @@ type nativeServer struct {
 // Shutdown stops the server and returns any error other than an exit status.
 func (s nativeServer) Shutdown() error {
 	err := s.Server.Shutdown()
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
+	if _, ok := errors.AsType[*exec.ExitError](err); ok {
 		return nil
 	}
 	return err

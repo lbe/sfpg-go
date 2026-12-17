@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -181,13 +182,7 @@ func FindElementByID(n *html.Node, id string) *html.Node {
 // FindElementByClass finds the first element containing the given class.
 func FindElementByClass(n *html.Node, class string) *html.Node {
 	return FindElement(n, func(n *html.Node) bool {
-		classes := strings.Fields(GetAttr(n, "class"))
-		for _, c := range classes {
-			if c == class {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(strings.Fields(GetAttr(n, "class")), class)
 	})
 }
 
@@ -472,8 +467,7 @@ const (
 // serverDownTransportError reports whether err indicates the server is not
 // accepting connections (old process gone, new process not yet listening).
 func serverDownTransportError(err error) bool {
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
+	if opErr, ok := errors.AsType[*net.OpError](err); ok {
 		for _, target := range []error{syscall.ECONNREFUSED, syscall.ECONNRESET, wsaECONNREFUSED, wsaECONNRESET} {
 			if errors.Is(opErr.Err, target) {
 				return true

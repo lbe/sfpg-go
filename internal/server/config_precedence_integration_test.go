@@ -618,7 +618,7 @@ func TestIntegration_ConcurrentConfigUpdates(t *testing.T) {
 	defer ts.Close()
 
 	errCh := make(chan error, 3)
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		go func() {
 			jar, err := cookiejar.New(nil)
 			if err != nil {
@@ -655,7 +655,7 @@ func TestIntegration_ConcurrentConfigUpdates(t *testing.T) {
 		}()
 	}
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if err := <-errCh; err != nil {
 			t.Errorf("concurrent update error: %v", err)
 		}

@@ -1015,7 +1015,7 @@ func TestAuthHandlers_SyncLoginRateLimitMax_UnlimitedWhenMaxZero(t *testing.T) {
 	authHandlers.SyncLoginRateLimitMax(0)
 
 	ip := "192.168.50.2:10000"
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		req := httptest.NewRequest(http.MethodPost, "/login",
 			strings.NewReader("username=testuser&password=wrong"))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

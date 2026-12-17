@@ -36,7 +36,7 @@ func (m *FileMeta) ModTime() time.Time { return m.modTime }
 
 func (m *FileMeta) IsDir() bool { return m.mode.IsDir() }
 
-func (m *FileMeta) Sys() interface{} {
+func (m *FileMeta) Sys() any {
 	return &syscall.Win32FileAttributeData{
 		FileAttributes: m.attr.FileAttributes,
 		CreationTime:   m.attr.CreationTime,
